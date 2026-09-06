@@ -7,9 +7,11 @@ network, or `plan_week`'s `claude` subprocess.
 """
 from __future__ import annotations
 
+from datetime import date
+
 import coach.cli as cli_mod
 from coach.agent import RunReport
-from coach.config import Settings
+from coach.config import MissingCredentials, Settings
 
 
 def _patch_collaborators(monkeypatch, root):
@@ -56,6 +58,89 @@ def test_a_successful_run_exits_zero(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_mod, "run_weekly", fake_run_weekly)
 
     assert cli_mod.main(["run"]) == 0
+
+
+# --- Finding 2: the four collaborators `main`'s run/plan branch constructs
+# must actually be wired to the right paths, not just to *some* object that
+# satisfies `fake_run_weekly`'s **kw catch-all. ---------------------------
+
+def test_the_cli_wires_collaborators_to_the_right_paths(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_run_weekly(*, today, dry_run=False, **kw):
+        captured.update(kw)
+        return RunReport(ok=True, dry_run=dry_run)
+
+    _patch_collaborators(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli_mod, "run_weekly", fake_run_weekly)
+
+    assert cli_mod.main(["run"]) == 0
+
+    assert captured["log_dir"] == tmp_path / "logs"
+    # JsonLedgerStore and YamlPolicySource don't expose a public accessor
+    # for the path/root they were built with; `_path` / `_root` are their
+    # actual (private) attributes, per coach/writer.py and coach/policy.py.
+    assert captured["ledger_store"]._path == tmp_path / "logs" / "ledger.json"
+    assert captured["policy_source"]._root == tmp_path
+    assert isinstance(captured["source"], cli_mod.IcuDataSource)
+
+
+# --- Finding 1: a collaborator-construction failure must still produce the
+# audit log and the notification, not a bare traceback with neither. -------
+
+def test_a_construction_failure_writes_the_audit_log_and_notifies(tmp_path, monkeypatch):
+    """`Settings.from_env` raising `MissingCredentials` (a missing/stale
+    `.env`) used to crash `main` before `run_weekly`'s try block ever ran —
+    no audit log, no notification, nothing telling the athlete their week
+    was not planned. It must now be caught and reported like any other
+    rejected run."""
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+
+    def broken_from_env(cls, root):
+        raise MissingCredentials(
+            "Missing ICU_API_KEY, ICU_ATHLETE_ID in .env. Get both from "
+            "https://intervals.icu/settings (Developer Settings).")
+
+    monkeypatch.setattr(cli_mod.Settings, "from_env", classmethod(broken_from_env))
+    monkeypatch.setattr(cli_mod, "provider_from_env", lambda: object())
+
+    seen = []
+    monkeypatch.setattr(cli_mod, "notify", lambda t, b: seen.append((t, b)))
+
+    assert cli_mod.main(["run"]) == 1
+
+    log = tmp_path / "logs" / f"{date.today().isoformat()}-weekly.md"
+    assert log.exists()
+    text = log.read_text()
+    assert "REJECTED" in text
+    assert "ICU_API_KEY" in text
+    assert len(seen) == 1
+
+
+def test_an_unknown_llm_provider_also_writes_the_audit_log_and_notifies(tmp_path, monkeypatch):
+    """`provider_from_env` raising `ValueError` on an unknown `COACH_LLM`
+    has the same shape as the missing-credentials case: it must not escape
+    `main` unreported."""
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(cli_mod.Settings, "from_env",
+                        classmethod(lambda cls, root: Settings(api_key="k", athlete_id="a")))
+
+    def broken_provider_from_env():
+        raise ValueError("unknown COACH_LLM provider 'bogus'; supported: claude-cli")
+
+    monkeypatch.setattr(cli_mod, "provider_from_env", broken_provider_from_env)
+
+    seen = []
+    monkeypatch.setattr(cli_mod, "notify", lambda t, b: seen.append((t, b)))
+
+    assert cli_mod.main(["plan"]) == 1
+
+    log = tmp_path / "logs" / f"{date.today().isoformat()}-weekly.md"
+    assert log.exists()
+    text = log.read_text()
+    assert "REJECTED" in text
+    assert "COACH_LLM" in text
+    assert len(seen) == 1
 
 
 def test_ics_command_writes_a_file(tmp_path, monkeypatch):

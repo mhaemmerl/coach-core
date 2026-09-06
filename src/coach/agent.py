@@ -150,13 +150,12 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
     report.changes = applied
     try:
         policy = policy_source.load()
-        client = source
         window = policy.principles.write_window_days
 
-        activities = client.get_activities(today - timedelta(days=HISTORY_DAYS), today)
-        zones = client.get_zones()
-        existing = client.get_events(today, today + timedelta(days=window))
-        report.skipped_events = int(getattr(client, "skipped_events", 0) or 0)
+        activities = source.get_activities(today - timedelta(days=HISTORY_DAYS), today)
+        zones = source.get_zones()
+        existing = source.get_events(today, today + timedelta(days=window))
+        report.skipped_events = int(getattr(source, "skipped_events", 0) or 0)
         state = derive_state(activities, zones, today)
 
         feedback: list[Violation] = []
@@ -207,7 +206,7 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
         ledger = ledger_store.load()
         changes = plan_changes(plan, existing, ledger, today, window)
         save = None if dry_run else (lambda: ledger_store.save(ledger))
-        report.changes = apply_changes(client, changes, ledger,
+        report.changes = apply_changes(source, changes, ledger,
                                        policy.principles.max_changes_per_run, dry_run,
                                        save=save, on_applied=applied.append)
         report.ok = True
@@ -228,6 +227,27 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
 
     _finish(log_dir, today, report, plan, notifier)
     return report
+
+
+def report_construction_failure(log_dir: Path | None, today: date, error: str,
+                                notifier: Callable[[str, str], None] = notify) -> None:
+    """Produce the same two artefacts as any other rejected run, for a
+    failure that happens before ``run_weekly`` is even called.
+
+    The CLI constructs every collaborator itself — ``Settings.from_env``,
+    ``provider_from_env``, the adapters — before invoking ``run_weekly``, so
+    none of that construction runs inside ``run_weekly``'s own try block.
+    ``Settings.from_env`` raising ``MissingCredentials`` on a missing or
+    stale ``.env``, or ``provider_from_env`` raising ``ValueError`` on an
+    unknown ``COACH_LLM``, would otherwise crash straight past both
+    invariants this module exists to guarantee: no audit log, no
+    notification, nothing telling the athlete their week was not planned.
+
+    Delegates to ``_finish`` rather than re-implementing the audit log's
+    naming or formatting: a construction failure is reported as an ordinary
+    REJECTED run with no attempts, no changes, and no violations.
+    """
+    _finish(log_dir, today, RunReport(ok=False, error=error), None, notifier)
 
 
 def _finish(log_dir: Path | None, today: date, report: RunReport, plan: WeekPlan | None,

@@ -184,6 +184,24 @@ def test_an_audit_log_is_always_written(repo):
     assert "REJECTED" in log.read_text()
 
 
+def test_log_dir_none_skips_the_file_but_the_notifier_still_fires(repo):
+    """Pins invariant 1 against a future edit: `log_dir=None` must skip the
+    file, not the notification. Nothing else in this file calls `run_weekly`
+    with `log_dir=None` — every other test goes through `_kwargs`, which
+    always supplies a real `log_dir` — so this branch was previously
+    untested, and `test_an_audit_log_is_always_written` alone no longer
+    verified what its name claims."""
+    seen = []
+    report = run_weekly(**_kwargs(repo, FakeClient(), FakeLlm(bad_plan()),
+                                  dry_run=False, log_dir=None,
+                                  notifier=lambda t, b: seen.append((t, b))))
+    assert report.ok is False
+    log = repo / "logs" / f"{TODAY.isoformat()}-weekly.md"
+    assert not log.exists()
+    assert not (repo / "logs").exists()
+    assert len(seen) == 1
+
+
 def test_the_ledger_persists_created_ids(repo):
     run_weekly(**_kwargs(repo, FakeClient(), FakeLlm(good_plan()),
                          dry_run=False, notifier=lambda t, b: None))
@@ -333,12 +351,20 @@ def test_save_is_never_invoked_in_dry_run(repo):
 # --- Finding 1: MissingCredentials remains a recognised guardrail failure ---
 
 def test_missing_credentials_is_reported_not_raised(repo):
-    """Task 9 override: `MissingCredentials` stays in `_KNOWN_FAILURES` even
-    though the engine no longer constructs `Settings` itself (that now lives
-    entirely in the CLI, via `Settings.from_env`). A `TrainingDataSource`
-    that raises it — e.g. a real `IcuDataSource` built from stale
-    credentials, called for the first time here — must still produce a
-    normal failure report: audit log, notifier, no exception escaping."""
+    """`MissingCredentials` stays in `_KNOWN_FAILURES` even though nothing
+    reachable from inside `run_weekly` can raise it any more: its only
+    `raise` site is `Settings.from_env` in `coach.config`, and constructing
+    `Settings` now happens entirely in the CLI, before `run_weekly` is even
+    called (see `coach.cli`'s wrapped construction step). A real
+    `IcuDataSource` cannot raise it either — bad credentials there surface as
+    `IcuError` (a 401), since `IcuDataSource.__init__` takes an
+    already-built `Settings`, not raw credentials.
+
+    The entry is retained defensively rather than removed, since it is
+    harmless. This test pins the catch-all behaviour for it: if any
+    `TrainingDataSource` ever does raise `MissingCredentials`, it must still
+    produce a normal failure report — audit log, notifier, no exception
+    escaping — exactly like any other recognised failure type."""
     from coach.config import MissingCredentials
 
     class BrokenSource(FakeClient):
@@ -534,12 +560,16 @@ def test_a_partial_write_is_reported_logged_and_notified(repo):
             return super().create_event(day, sport, name, description, moving_time_s)
 
     # `five_session_plan` totals 340min across the week. Under the module's
-    # default TODAY (2026-09-06), `derive_state`'s week-alignment puts the
-    # "most recent complete week" baseline at 300min, and the 10% ramp cap
-    # (330min) then rejects this fixture outright before any write happens —
-    # a validator concern unrelated to what this test is about (a write
-    # failing partway through). One day earlier keeps the same fixture under
-    # the ramp cap, exactly as it was calibrated.
+    # default TODAY (2026-09-06, a Sunday), the fake history's one activity
+    # (2026-09-01) falls inside the current, now-complete week, giving
+    # `derive_state` a 300min "most recent complete week" baseline — and the
+    # 10% ramp cap (330min) then rejects this fixture outright before any
+    # write happens, a validator concern unrelated to what this test is
+    # about (a write failing partway through). One day earlier, there is no
+    # complete week at all in the fake history yet (the activity falls after
+    # the last complete week ends), so `ramp_allowance_s` returns `None` and
+    # the ramp rule does not apply — not "the same baseline, recalibrated",
+    # but no baseline to rank against at all.
     partial_write_today = date(2026, 9, 5)
 
     seen = []

@@ -7,7 +7,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from coach.agent import run_weekly
+from coach.agent import notify, report_construction_failure, run_weekly
 from coach.config import Settings
 from coach.icu import IcuDataSource
 from coach.llm import provider_from_env
@@ -62,7 +62,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ics":
         from datetime import datetime as _dt
-        from pathlib import Path as _Path
 
         from coach.icsfeed import build_ics
 
@@ -73,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         events = client.get_events(
             today, today + timedelta(days=policy.principles.write_window_days))
         text = build_ics(events, policy.availability.scheduling.timezone, _dt.now())
-        out = _Path(args.out) if args.out else root / "logs" / "training.ics"
+        out = Path(args.out) if args.out else root / "logs" / "training.ics"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, newline="")
         print(f"wrote {len(events)} event(s) to {out}")
@@ -81,12 +80,27 @@ def main(argv: list[str] | None = None) -> int:
 
     dry = args.dry_run or args.command == "plan"
     root = resolve_root()
-    settings = Settings.from_env(root)
-    source = IcuDataSource(settings)
-    policy_source = YamlPolicySource(root)
-    ledger_store = JsonLedgerStore(root / "logs" / "ledger.json")
+    try:
+        # Construction happens here, deliberately outside run_weekly's own
+        # try block (moving Settings back into the engine would undo the
+        # point of this refactor). But that means a missing/stale .env
+        # (MissingCredentials) or an unknown COACH_LLM (ValueError) used to
+        # crash straight into logs/launchd.err.log with no audit log and no
+        # notification — exactly the failure mode `agent.py`'s invariants
+        # exist to prevent. report_construction_failure reuses run_weekly's
+        # own _finish so this failure produces the same shape of REJECTED
+        # audit log and notification as any other rejected run.
+        settings = Settings.from_env(root)
+        source = IcuDataSource(settings)
+        policy_source = YamlPolicySource(root)
+        ledger_store = JsonLedgerStore(root / "logs" / "ledger.json")
+        llm = provider_from_env()
+    except Exception as exc:
+        report_construction_failure(root / "logs", date.today(),
+                                    f"{type(exc).__name__}: {exc}", notifier=notify)
+        return 1
     report = run_weekly(policy_source=policy_source, ledger_store=ledger_store,
-                        source=source, llm=provider_from_env(), today=date.today(),
+                        source=source, llm=llm, today=date.today(),
                         dry_run=dry, log_dir=root / "logs")
     for c in report.changes:
         print(c.describe())
