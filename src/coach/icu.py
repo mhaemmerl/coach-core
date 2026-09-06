@@ -1,9 +1,12 @@
 """The only module in this project that knows intervals.icu's JSON shape.
 
-Every other module works with the domain types in ``coach.models``. Field
-names below were confirmed empirically against a real account by running
-``scripts/record_fixtures.py`` and inspecting ``tests/fixtures/*.json`` — see
-``docs/api-notes.md`` for what was observed.
+Every other module works with the domain types in ``coach.models``. The
+field names below were confirmed empirically against a live account during
+the project this engine was extracted from. This repo does not ship the
+script that hit that live account; ``scripts/generate_fixtures.py`` is a
+seeded generator that never contacts the API and reproduces those observed
+shapes synthetically as ``tests/fixtures/*.json``. See ``docs/api-notes.md``
+for what was observed.
 """
 from __future__ import annotations
 

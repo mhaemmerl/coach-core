@@ -29,10 +29,11 @@ def resolve_root() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # WARNING and above go to stderr, which launchd captures to
-    # logs/launchd.err.log — that is where a best-effort failure (a
-    # notification that could not be delivered, say) has to end up to be
-    # visible at all in an unattended run.
+    # WARNING and above go to stderr. This command is expected to run once a
+    # week unattended, typically on a Sunday evening; whatever schedules it
+    # should capture that stream, because it is where a best-effort failure
+    # (a notification that could not be delivered, say) ends up, and the only
+    # place it is visible at all when nobody is watching.
     logging.basicConfig(level=logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="coach")
@@ -85,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         # try block (moving Settings back into the engine would undo the
         # point of this refactor). But that means a missing/stale .env
         # (MissingCredentials) or an unknown COACH_LLM (ValueError) used to
-        # crash straight into logs/launchd.err.log with no audit log and no
+        # crash straight onto stderr with no audit log and no
         # notification — exactly the failure mode `agent.py`'s invariants
         # exist to prevent. report_construction_failure reuses run_weekly's
         # own _finish so this failure produces the same shape of REJECTED

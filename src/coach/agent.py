@@ -1,8 +1,10 @@
 """The unattended weekly job: plan, validate, write, log — no human in the loop.
 
-Runs from ``launchd`` on a Sunday evening with nobody watching, so the
-governing rule is fail closed: any uncertainty means no write. A missed
-week costs the athlete nothing; a corrupted or wiped calendar costs trust.
+Expected to run once a week, typically on a Sunday evening, with nobody
+watching — this repo ships no scheduler, so wiring that up is the operator's
+job. Because nobody is watching, the governing rule is fail closed: any
+uncertainty means no write. A missed week costs the athlete nothing; a
+corrupted or wiped calendar costs trust.
 
 The retry loop lives here: plan, validate, and if there are violations
 (including an empty plan, or a ``PlannerError`` from a malformed reply),
@@ -109,10 +111,12 @@ def notify(title: str, body: str) -> None:
     """Best-effort macOS notification. Never fails the run, never fails silently.
 
     A notification is guardrail 7's only channel to the athlete, so a failure
-    here must be visible somewhere: it is logged at WARNING (launchd captures
-    this run's stderr to ``logs/launchd.err.log``) instead of being swallowed.
-    It still never propagates — a broken notifier must not turn a good week
-    into a failed run.
+    here must be visible somewhere: it is logged at WARNING, on stderr, rather
+    than swallowed — whatever runs this job unattended should be capturing
+    that stream. It still never propagates: a broken notifier must not turn a
+    good week into a failed run. ``osascript`` is macOS-only, so on any other
+    platform this logs a warning every run and the audit log in ``logs/`` is
+    the athlete's only channel.
     """
     try:
         proc = subprocess.run(notify_argv(title, body), check=False,

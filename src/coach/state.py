@@ -98,10 +98,20 @@ def _week_start(d: date) -> date:
 def last_complete_week_end(today: date) -> date:
     """The Sunday ending the most recent week that has already finished.
 
-    A week is complete once its last day is over. The unattended job runs on
-    Sunday *evening*, so on a Sunday the week ending today is finished and is
-    the correct ramp baseline; treating it as "current" would silently use a
-    two-week-old week instead.
+    A week is complete once its last day is over. The weekly job is expected
+    to run once a week, typically on a Sunday *evening*, so on a Sunday the
+    week ending today is treated as finished and is the correct ramp
+    baseline; treating it as "current" would silently use a two-week-old week
+    instead.
+
+    That assumption is load-bearing and has a visible consequence when it
+    does not hold. Run on a Sunday *morning*, the baseline is the week
+    ending today — which still has the day's long run in it, unrecorded — so
+    the reported volume is lower than the week really was and the ramp
+    allowance derived from it is tighter than the athlete's policy intends.
+    The failure is conservative (it under-trains, never over-trains), so the
+    behaviour is deliberately left as is and documented in the README's
+    "Known limitations" instead.
     """
     if today.weekday() == 6:          # Sunday: this week ended today
         return today

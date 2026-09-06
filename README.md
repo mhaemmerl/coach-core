@@ -25,8 +25,13 @@ refusal is logged.
   training history and will plan against nothing. Connect your device account
   directly under intervals.icu Settings.
 - Python 3.12 or newer.
-- An LLM provider. By default `coach` shells out to the `claude` CLI; set
-  `COACH_LLM` to choose another.
+- An LLM provider. `claude-cli` is the only provider that currently ships:
+  `coach` shells out to Anthropic's `claude` CLI, which must be installed and
+  authenticated (run `claude` once and sign in) before `coach plan` or
+  `coach run` will work. `COACH_LLM` selects the provider and today accepts
+  only `claude-cli`; anything else is rejected at startup. An API-backed
+  provider is a small addition — implement the `LlmProvider` protocol in
+  `src/coach/llm.py` and register it in `provider_from_env`.
 
 ## Setup
 
@@ -139,6 +144,34 @@ volume can fail the 10% ramp check, and the planner will abort with "planner
 could not produce a compliant week". This fails safely (nothing is written)
 and is logged. To allow recovery weeks, raise `max_weekly_ramp_pct` in
 `policy/principles.yaml`.
+
+### The week boundary is Sunday, and the hour you run it matters
+
+Weeks run Monday to Sunday, and `coach` assumes it is invoked once a week,
+typically on a **Sunday evening** — after that week's training has happened.
+On a Sunday it therefore treats the week ending today as complete and uses it
+as the ramp baseline.
+
+Run it on a Sunday *morning* instead and that baseline still contains the day
+still ahead of you: the long run you have not done yet is not in the totals,
+the baseline week looks smaller than it really was, and the 10% ramp allowance
+computed from it is correspondingly tighter than your policy intends. It fails
+conservatively — you get a slightly smaller week, never a bigger one — so the
+behaviour is left as is. Run on any other weekday, the in-progress week is
+excluded and the baseline is last week, as expected.
+
+No scheduler ships with this repo. Wire `coach run` into `cron`, `launchd`,
+`systemd` or whatever you already use, and capture its stderr: warnings about
+undeliverable notifications go there and nowhere else.
+
+### Notifications are macOS-only
+
+The end-of-run notification shells out to `osascript`, so it only appears on
+macOS. On Linux or Windows the run is unaffected — it just logs a warning to
+stderr each time instead. The portable channel is the audit log: every run
+writes `logs/<date>-weekly.md` saying what was planned, what was written, and
+why anything was refused. That file is the record to read; the notification
+is only a nudge to go and read it.
 
 ## Attribution
 
