@@ -28,6 +28,29 @@ def resolve_root() -> Path:
     return Path(root) if root else Path.cwd()
 
 
+def _fail(exc: Exception) -> int:
+    """Report an interactive command's failure and give it an exit code.
+
+    `state` and `ics` construct `Settings.from_env`, `load_policy` and
+    `IcuDataSource` the same way the run/plan path does, and those raise for
+    the same ordinary reasons: a stale or missing `.env`
+    (`MissingCredentials`), a malformed `policy/` (`PolicyError`), an
+    intervals.icu outage (`IcuError`). Left bare, each of those reached the
+    terminal as a traceback — and `coach state` is the first command a new
+    user runs, so it is the traceback they are most likely to hit.
+
+    Unlike the run/plan path, these two need no audit log and no
+    notification: there is a person watching, nothing is written to the
+    athlete's calendar, and a rejected run is not being recorded. So they
+    report the way `run` reports to *its* terminal — `FAILED: <message>` on
+    stderr, exit 1 — and nothing more. `Exception` is caught rather than a
+    list of known types for the same reason `run_weekly` does it: an
+    unanticipated bug should still come out as a message, not a stack trace.
+    """
+    print(f"FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     # WARNING and above go to stderr. This command is expected to run once a
     # week unattended, typically on a Sunday evening; whatever schedules it
@@ -49,16 +72,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "state":
-        root = resolve_root()
-        client = IcuDataSource(Settings.from_env(root))
-        today = date.today()
-        s = derive_state(client.get_activities(today - timedelta(days=HISTORY_DAYS), today),
-                         client.get_zones(), today)
-        print(f"CTL {s.ctl}  ATL {s.atl}  form {s.form}")
-        print(f"28d: {s.bike_hours_28d}h bike, {s.run_km_28d}km run, "
-              f"longest run {s.longest_run_km_28d}km")
-        print(f"weekly hours (oldest first): "
-              f"{[round(x / 3600, 1) for x in s.weekly_duration_s]}")
+        try:
+            root = resolve_root()
+            client = IcuDataSource(Settings.from_env(root))
+            today = date.today()
+            s = derive_state(
+                client.get_activities(today - timedelta(days=HISTORY_DAYS), today),
+                client.get_zones(), today)
+            print(f"CTL {s.ctl}  ATL {s.atl}  form {s.form}")
+            print(f"28d: {s.bike_hours_28d}h bike, {s.run_km_28d}km run, "
+                  f"longest run {s.longest_run_km_28d}km")
+            print(f"weekly hours (oldest first): "
+                  f"{[round(x / 3600, 1) for x in s.weekly_duration_s]}")
+        except Exception as exc:
+            return _fail(exc)
         return 0
 
     if args.command == "ics":
@@ -66,17 +93,21 @@ def main(argv: list[str] | None = None) -> int:
 
         from coach.icsfeed import build_ics
 
-        root = resolve_root()
-        policy = load_policy(root)
-        client = IcuDataSource(Settings.from_env(root))
-        today = date.today()
-        events = client.get_events(
-            today, today + timedelta(days=policy.principles.write_window_days))
-        text = build_ics(events, policy.availability.scheduling.timezone, _dt.now())
-        out = Path(args.out) if args.out else root / "logs" / "training.ics"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, newline="")
-        print(f"wrote {len(events)} event(s) to {out}")
+        try:
+            root = resolve_root()
+            policy = load_policy(root)
+            client = IcuDataSource(Settings.from_env(root))
+            today = date.today()
+            events = client.get_events(
+                today, today + timedelta(days=policy.principles.write_window_days))
+            text = build_ics(events, policy.availability.scheduling.timezone,
+                             _dt.now())
+            out = Path(args.out) if args.out else root / "logs" / "training.ics"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, newline="")
+            print(f"wrote {len(events)} event(s) to {out}")
+        except Exception as exc:
+            return _fail(exc)
         return 0
 
     dry = args.dry_run or args.command == "plan"

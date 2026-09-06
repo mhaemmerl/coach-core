@@ -12,6 +12,8 @@ from datetime import date
 import coach.cli as cli_mod
 from coach.agent import RunReport
 from coach.config import MissingCredentials, Settings
+from coach.icu import IcuError
+from coach.policy import PolicyError
 
 
 def _patch_collaborators(monkeypatch, root):
@@ -173,3 +175,95 @@ def test_ics_command_writes_a_file(tmp_path, monkeypatch):
     assert cli.main(["ics", "--out", str(out)]) == 0
     text = out.read_text()
     assert "BEGIN:VCALENDAR" in text and "SUMMARY:" in text
+
+
+# --- Final review, FIX 6: `state` and `ics` constructed Settings.from_env,
+# load_policy and IcuDataSource bare, so a stale .env or a malformed policy/
+# reached the terminal as a traceback. -----------------------------------
+
+def test_state_reports_missing_credentials_instead_of_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """`coach state` is the first command a new user runs, so a stale or
+    absent `.env` is the traceback they are most likely to hit."""
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+
+    def broken_from_env(cls, root):
+        raise MissingCredentials(
+            "Missing ICU_API_KEY, ICU_ATHLETE_ID in .env. Get both from "
+            "https://intervals.icu/settings (Developer Settings).")
+
+    monkeypatch.setattr(cli_mod.Settings, "from_env", classmethod(broken_from_env))
+
+    assert cli_mod.main(["state"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("FAILED: MissingCredentials:")
+    assert "ICU_API_KEY" in err
+
+
+def test_state_reports_an_api_failure_instead_of_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(cli_mod.Settings, "from_env",
+                        classmethod(lambda cls, root: Settings(api_key="k", athlete_id="a")))
+
+    class BrokenDataSource:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_activities(self, oldest, newest):
+            raise IcuError("intervals.icu returned 503")
+
+        def get_zones(self):
+            raise AssertionError("should not be reached")
+
+    monkeypatch.setattr(cli_mod, "IcuDataSource", BrokenDataSource)
+
+    assert cli_mod.main(["state"]) == 1
+    assert "FAILED: IcuError: intervals.icu returned 503" in capsys.readouterr().err
+
+
+def test_ics_reports_a_malformed_policy_instead_of_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(cli_mod.Settings, "from_env",
+                        classmethod(lambda cls, root: None))
+
+    def broken_load_policy(root):
+        raise PolicyError(f"Invalid policy in {root}/policy: availability must "
+                          f"declare all seven weekdays")
+
+    monkeypatch.setattr(cli_mod, "load_policy", broken_load_policy)
+
+    assert cli_mod.main(["ics"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("FAILED: PolicyError:")
+    assert "seven weekdays" in err
+
+
+def test_ics_reports_an_unwritable_output_path_instead_of_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """The failure need not come from a collaborator: `--out` is a path the
+    user typed, and it can be undirectory-able."""
+    from types import SimpleNamespace
+
+    class EmptyDataSource:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_events(self, oldest, newest):
+            return []
+
+    stub_policy = SimpleNamespace(
+        principles=SimpleNamespace(write_window_days=14),
+        availability=SimpleNamespace(scheduling=SimpleNamespace(timezone="Europe/Berlin")))
+
+    monkeypatch.setattr(cli_mod, "resolve_root", lambda: tmp_path)
+    monkeypatch.setattr(cli_mod, "IcuDataSource", EmptyDataSource)
+    monkeypatch.setattr(cli_mod.Settings, "from_env", classmethod(lambda cls, root: None))
+    monkeypatch.setattr(cli_mod, "load_policy", lambda root: stub_policy)
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+
+    assert cli_mod.main(["ics", "--out", str(blocker / "sub" / "t.ics")]) == 1
+    assert capsys.readouterr().err.startswith("FAILED: ")
