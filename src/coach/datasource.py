@@ -11,11 +11,12 @@ rather than any platform's JSON shape.
 from __future__ import annotations
 
 from datetime import date, time
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from coach.models import Activity, PlannedEvent, Sport, Zones
 
 
+@runtime_checkable
 class TrainingDataSource(Protocol):
     def get_activities(self, oldest: date, newest: date) -> list[Activity]: ...
 
