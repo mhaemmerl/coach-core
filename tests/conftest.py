@@ -15,6 +15,8 @@ fresh checkout. An existing `policy/` (a real user's own) is never touched.
 from pathlib import Path
 import shutil
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -23,3 +25,14 @@ def pytest_configure(config):
     example_dir = ROOT / "policy.example"
     if not policy_dir.exists():
         shutil.copytree(example_dir, policy_dir)
+
+
+@pytest.fixture
+def mock_load_dotenv(monkeypatch):
+    """Mock load_dotenv to only load from environment, respecting monkeypatches.
+
+    This fixture prevents load_dotenv from reading the real .env file during tests,
+    allowing tests to verify behavior with missing credentials without interference
+    from disk state. Explicitly requested by tests that need it.
+    """
+    monkeypatch.setattr("coach.config.load_dotenv", lambda *args, **kwargs: None)
