@@ -4,10 +4,10 @@ A provider is any callable taking a prompt and returning the model's raw text
 reply. ``coach.planner`` is strict about the *shape* of that reply and lenient
 about surrounding prose, so a provider's only job is to return the text.
 
-Two implementations ship. ``ClaudeCliProvider`` shells out to the ``claude``
-CLI, which bills against an existing subscription and is what the author runs.
-An API-backed provider is the natural second one; it is deliberately not
-written here, because it would add a dependency the CLI path does not need.
+One implementation ships. ``ClaudeCliProvider`` shells out to the ``claude``
+CLI, which bills against an existing subscription. An API-backed provider
+is the natural second one; it is deliberately not written here, because it
+would add a dependency the CLI path does not need.
 Selection is by the ``COACH_LLM`` environment variable.
 """
 from __future__ import annotations
