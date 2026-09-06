@@ -1,0 +1,15 @@
+# Zones, FTP and threshold pace deliberately live in intervals.icu, which
+# recomputes them from real data. This file holds what the hub cannot express.
+sport_priority:
+  primary: BIKE
+  secondary: RUN
+session_preferences:
+  bike_indoor_ok: true
+  long_run_day: sunday
+  quality_run_days: [tuesday, thursday]
+  # "pace" or "hr". Heart rate is the automatic fallback whenever no run
+  # threshold pace is configured in intervals.icu.
+  run_target_type: hr
+equipment:
+  power_meter: true
+  hr_monitor: true

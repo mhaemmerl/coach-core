@@ -1,0 +1,20 @@
+week:
+  monday:    {available: false, max_minutes: 0,   indoor_ok: true}
+  tuesday:   {available: true,  max_minutes: 90,  indoor_ok: true}
+  wednesday: {available: true,  max_minutes: 90,  indoor_ok: true}
+  thursday:  {available: true,  max_minutes: 90,  indoor_ok: true}
+  friday:    {available: true,  max_minutes: 60,  indoor_ok: true}
+  saturday:  {available: true,  max_minutes: 240, indoor_ok: false}
+  sunday:    {available: true,  max_minutes: 210, indoor_ok: false}
+
+# When sessions are placed during the day.
+scheduling:
+  timezone: Europe/London
+  morning_earliest: "06:00"
+  morning_must_end_by: "08:15"
+  morning_max_minutes: 75
+  evening_earliest: "18:30"
+  evening_must_end_by: "22:00"
+  weekend_start: "09:00"
+  weekend_days: [saturday, sunday]
+  same_day_gap_minutes: 30

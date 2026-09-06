@@ -1,0 +1,20 @@
+races:
+  - name: Example Autumn Marathon
+    date: 2026-10-11
+    sport: RUN
+    priority: A
+    notes: >-
+      Target time 3:30:00, i.e. 4:58/km. Replace this block with your own goal.
+      The planner reads these notes verbatim, so state the target, the evidence
+      you can hold it, and what the limiter actually is — durability, aerobic
+      capacity, or available time.
+
+      Priorities for the remaining block, in order:
+        1. Three progressive long runs before the taper.
+        2. Add run volume by trading bike time for run time, not by adding on
+           top of current volume.
+        3. Keep some race-pace work inside the long runs.
+        4. Two-week taper.
+
+      If a choice arises between hitting a volume target and arriving healthy,
+      arrive healthy.

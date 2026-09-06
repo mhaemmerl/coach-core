@@ -1,0 +1,12 @@
+# The control surface. Edit this file to correct the planner's judgment.
+# Every value here is enforced by src/coach/validate.py, which rejects any
+# plan that breaches it. These are limits, not prompt suggestions.
+max_weekly_ramp_pct: 10
+min_rest_days_per_week: 1
+max_consecutive_hard_days: 2
+long_run:
+  max_duration_min: 180
+  max_share_of_weekly_run_time: 0.60
+write_window_days: 14
+max_changes_per_run: 16
+missed_session_policy: absorb   # absorb | reschedule
