@@ -717,3 +717,70 @@ def test_a_real_run_notification_does_not_say_dry_run(repo):
     run_weekly(**_kwargs(repo, FakeClient(), FakeLlm(good_plan()),
                          dry_run=False, notifier=lambda t, b: seen.append((t, b))))
     assert "DRY RUN" not in seen[0][1]
+
+
+# --- Final review, FIX 4: a failing audit-log write must not defeat the
+# "_finish always runs" invariant it is half of. -------------------------
+
+def test_an_unwritable_audit_log_still_notifies_and_returns_a_report(
+        repo, monkeypatch, caplog):
+    """The success path's `_finish` is a tail call: an unguarded raise from
+    `_write_audit_log` there escaped `run_weekly` altogether — no
+    notification, no report, and the caller (the CLI) got a bare traceback
+    for a week that had already been written to the calendar."""
+    def boom(*a, **kw):
+        raise OSError("Read-only file system: 'logs'")
+
+    monkeypatch.setattr("coach.agent._write_audit_log", boom)
+    seen = []
+    with caplog.at_level(logging.ERROR, logger="coach.agent"):
+        report = run_weekly(**_kwargs(repo, FakeClient(), FakeLlm(good_plan()),
+                                      dry_run=False,
+                                      notifier=lambda t, b: seen.append((t, b))))
+
+    assert report.ok is True
+    assert len(seen) == 1, f"notifier fired {len(seen)} time(s), expected once"
+    assert "could not write the audit log" in caplog.text
+    assert "Read-only file system" in caplog.text
+
+
+def test_an_unwritable_audit_log_on_the_rejected_path_notifies_exactly_once(
+        repo, monkeypatch, caplog):
+    """The retry-exhausted path calls `_finish` from *inside* the try block.
+    An unguarded raise there was caught by the catch-all, which called
+    `_finish` a second time — a duplicate notification telling the athlete
+    twice about one failed week — before the second write raised again and
+    escaped anyway. Exactly one notification, and the run still returns."""
+    def boom(*a, **kw):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("coach.agent._write_audit_log", boom)
+    seen = []
+    with caplog.at_level(logging.ERROR, logger="coach.agent"):
+        report = run_weekly(**_kwargs(repo, FakeClient(), FakeLlm(bad_plan()),
+                                      dry_run=False,
+                                      notifier=lambda t, b: seen.append((t, b))))
+
+    assert report.ok is False
+    assert len(seen) == 1, f"notifier fired {len(seen)} time(s), expected once"
+    assert "No space left on device" in caplog.text
+
+
+def test_a_construction_failure_with_an_unwritable_audit_log_still_notifies(
+        tmp_path, monkeypatch, caplog):
+    """`report_construction_failure` delegates to `_finish`, so it inherits
+    the same guarantee: the CLI must still get its notification and must not
+    turn a reported failure into an unhandled one."""
+    from coach.agent import report_construction_failure
+
+    def boom(*a, **kw):
+        raise PermissionError("cannot create 'logs'")
+
+    monkeypatch.setattr("coach.agent._write_audit_log", boom)
+    seen = []
+    with caplog.at_level(logging.ERROR, logger="coach.agent"):
+        report_construction_failure(tmp_path / "logs", TODAY, "MissingCredentials: x",
+                                    notifier=lambda t, b: seen.append((t, b)))
+
+    assert len(seen) == 1
+    assert "cannot create 'logs'" in caplog.text

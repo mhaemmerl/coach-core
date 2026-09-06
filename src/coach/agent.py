@@ -23,11 +23,19 @@ aborts without ever calling ``plan_changes``.
 
 Two invariants hold whatever goes wrong:
 
-* ``_finish`` always runs. The outer handler catches ``Exception``, not a
-  list of known types — an unlisted exception used to escape before the
-  audit log was written and before the notification was sent, so a run that
-  crashed on unexpected planner output left literally no trace anywhere the
-  athlete would look.
+* ``_finish`` always runs, and always reaches the notifier. The outer
+  handler catches ``Exception``, not a list of known types — an unlisted
+  exception used to escape before the audit log was written and before the
+  notification was sent, so a run that crashed on unexpected planner output
+  left literally no trace anywhere the athlete would look. Both of
+  ``_finish``'s own two side effects are therefore best-effort and
+  independent: writing the audit log touches the filesystem (a read-only
+  volume, a full disk, an uncreatable ``logs/``) and is far more failure-prone
+  than the notifier, so a raise from it is logged and swallowed rather than
+  allowed to take the notification down with it. Left unguarded it did
+  exactly that: from the tail call the exception escaped ``run_weekly``
+  entirely, and from the in-``try`` call the catch-all re-entered ``_finish``
+  and notified the athlete twice before failing anyway.
 * ``report.changes`` always reflects what actually landed on the calendar,
   including when a write failed part-way through. It is populated
   incrementally by ``apply_changes``' ``on_applied`` hook rather than only
@@ -256,8 +264,20 @@ def report_construction_failure(log_dir: Path | None, today: date, error: str,
 
 def _finish(log_dir: Path | None, today: date, report: RunReport, plan: WeekPlan | None,
             notifier: Callable[[str, str], None]) -> None:
+    """Produce the run's two artefacts. Neither can prevent the other.
+
+    The notifier is already best-effort (``notify`` swallows and logs), and
+    the audit log — which writes to a directory it may have to create, on a
+    volume that may be full or read-only — is now held to the same standard.
+    A failure to record what happened must not also suppress telling the
+    athlete that something happened.
+    """
     if log_dir is not None:
-        _write_audit_log(log_dir, today, report, plan)
+        try:
+            _write_audit_log(log_dir, today, report, plan)
+        except Exception:
+            log.exception("could not write the audit log under %s; the run's "
+                          "outcome is reported by notification only", log_dir)
     notifier("Training coach", _summary(report))
 
 
