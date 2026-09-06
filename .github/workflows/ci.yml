@@ -17,4 +17,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e '.[dev]'
+      # The personal-data guard (tests/test_no_personal_data.py) deliberately
+      # keeps no token list in the repo, so it skips unless one is supplied.
+      # Set a COACH_BANNED_TOKENS repository secret (comma-separated) to have
+      # CI enforce it too; unset, this is empty and the guard reports itself
+      # as skipped rather than passing vacuously.
       - run: pytest -v
+        env:
+          COACH_BANNED_TOKENS: ${{ secrets.COACH_BANNED_TOKENS }}
