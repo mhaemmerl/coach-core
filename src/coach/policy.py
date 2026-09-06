@@ -135,6 +135,37 @@ class Availability(BaseModel):
     days: dict[str, DayAvailability]
     scheduling: Scheduling
 
+    @model_validator(mode="after")
+    def _every_weekday_is_declared(self) -> "Availability":
+        """All seven weekdays must be present, and nothing else.
+
+        `for_weekday` indexes `days` by name, so a weekday missing from
+        `availability.yaml` used to load cleanly and then raise a bare
+        `KeyError: 'monday'` from deep inside a run -- after the API calls,
+        with no mention of which file was wrong. Every other policy mistake
+        surfaces as a `PolicyError` naming the file, and hand-editing
+        `availability.yaml` after copying `policy.example/` is the single
+        most likely thing a new user does. Raising `ValueError` here means
+        `load_policy` wraps it like any other validation failure.
+
+        An unknown key is rejected in the same pass: a `mondey:` typo would
+        otherwise satisfy nothing and silently leave Monday undeclared, and
+        reporting only "monday is missing" would send the reader looking for
+        an absent line rather than at the misspelled one in front of them.
+        """
+        missing = [d for d in WEEKDAYS if d not in self.days]
+        unknown = sorted(set(self.days) - set(WEEKDAYS))
+        problems = []
+        if missing:
+            problems.append(f"missing weekday(s): {', '.join(missing)}")
+        if unknown:
+            problems.append(f"unknown weekday(s): {', '.join(unknown)}")
+        if problems:
+            raise ValueError(
+                f"availability must declare all seven weekdays — "
+                f"{'; '.join(problems)}")
+        return self
+
     def for_weekday(self, weekday: int) -> DayAvailability:
         """weekday: 0 = Monday, matching date.weekday()."""
         return self.days[WEEKDAYS[weekday]]

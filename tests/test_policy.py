@@ -179,3 +179,71 @@ def test_scheduling_rejects_an_unknown_timezone(tmp_path):
             "timezone: Europe/London", "timezone: Mars/Olympus_Mons"))
     with pytest.raises(PolicyError, match="Mars/Olympus_Mons"):
         load_policy(tmp_path)
+
+
+# --- Final review, FIX 5: an availability.yaml missing a weekday used to
+# load cleanly and then raise a bare KeyError from deep inside a run. -----
+
+def _policy_with_availability(tmp_path, transform):
+    """Copy the real policy dir into tmp_path, rewriting availability.yaml."""
+    src = ROOT / "policy"
+    dst = tmp_path / "policy"
+    dst.mkdir()
+    for f in src.glob("*.yaml"):
+        (dst / f.name).write_text(f.read_text())
+    path = dst / "availability.yaml"
+    path.write_text(transform(path.read_text()))
+    return tmp_path
+
+
+def test_a_missing_weekday_raises_policy_error_naming_the_day_and_the_file(tmp_path):
+    """Hand-editing availability.yaml after copying policy.example/ is the
+    most likely first mistake a new user makes. It must not surface as
+    `KeyError: 'monday'` from `for_weekday`, hundreds of lines and several
+    API calls later, with nothing pointing at the file responsible."""
+    root = _policy_with_availability(
+        tmp_path,
+        lambda t: "\n".join(l for l in t.splitlines()
+                            if not l.startswith("  monday:")) + "\n")
+    with pytest.raises(PolicyError) as exc:
+        load_policy(root)
+    assert "monday" in str(exc.value)
+    assert str(root / "policy") in str(exc.value)
+
+
+def test_every_missing_weekday_is_named_not_just_the_first(tmp_path):
+    """One edit-run-fix cycle per missing day is exactly the experience the
+    validator exists to remove."""
+    root = _policy_with_availability(
+        tmp_path,
+        lambda t: "\n".join(l for l in t.splitlines()
+                            if not l.startswith(("  monday:", "  friday:",
+                                                 "  sunday:"))) + "\n")
+    with pytest.raises(PolicyError) as exc:
+        load_policy(root)
+    message = str(exc.value)
+    assert "monday" in message and "friday" in message and "sunday" in message
+
+
+def test_a_misspelled_weekday_is_reported_as_unknown_as_well_as_missing(tmp_path):
+    """A `mondey:` typo leaves Monday undeclared. Reporting only the absence
+    would send the reader hunting for a line that is right in front of them."""
+    root = _policy_with_availability(
+        tmp_path, lambda t: t.replace("  monday:", "  mondey:"))
+    with pytest.raises(PolicyError) as exc:
+        load_policy(root)
+    message = str(exc.value)
+    assert "mondey" in message
+    assert "monday" in message
+
+
+def test_the_example_policy_declares_all_seven_weekdays(tmp_path):
+    """The shipped example must not itself trip the new validator."""
+    root = tmp_path
+    (root / "policy").mkdir()
+    for f in (ROOT / "policy.example").glob("*.yaml"):
+        (root / "policy" / f.name).write_text(f.read_text())
+    policy = load_policy(root)
+    assert sorted(policy.availability.days) == sorted(
+        ["monday", "tuesday", "wednesday", "thursday", "friday",
+         "saturday", "sunday"])
