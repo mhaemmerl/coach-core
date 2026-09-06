@@ -1,9 +1,12 @@
 # intervals.icu API notes
 
 intervals.icu does not publish a machine-readable API spec (the Swagger page at
-`/api/v1/docs` renders its spec via JavaScript), so the field names below were
-confirmed empirically by running `scripts/generate_fixtures.py` against a real
-account and inspecting `tests/fixtures/*.json`.
+`/api/v1/docs` renders its spec via JavaScript). The field names below were
+confirmed empirically against a live account during the project this engine
+was extracted from. This repo does not ship the script that hit that live
+account; `scripts/generate_fixtures.py` is a seeded generator that never
+contacts the API — it reproduces those previously observed shapes
+synthetically to produce `tests/fixtures/*.json` for this repo's test suite.
 
 Base URL: `https://intervals.icu/api/v1`
 Auth: HTTP Basic, username literally `API_KEY`, password is the athlete's API key
@@ -16,9 +19,10 @@ from https://intervals.icu/settings (Developer Settings).
 - `GET /athlete/{id}/activities?oldest=...&newest=...` — completed activities.
 - `GET /athlete/{id}/events?oldest=...&newest=...` — planned/calendar events.
 
-At recording time the events window returned no events, so `events.json` is
-`[]`. The parse code and its test tolerate an empty list; the shape of a real
-event was not empirically confirmed here.
+At recording time, against the live account, the events window returned no
+events; `scripts/generate_fixtures.py` reproduces that by shipping
+`tests/fixtures/events.json` as `[]`. The parse code and its test tolerate an
+empty list; the shape of a real event was not empirically confirmed here.
 
 ## Activity fields (confirmed against real recorded activities)
 
@@ -52,16 +56,20 @@ observed: `start_date_local` / `start_date` and `moving_time` / `elapsed_time`.
 The first name in each is the one we want; the second is a documented, real
 fallback rather than a guess.
 
-Net finding: cycling activities carry a power field but running activities do
-not, and HR is populated broadly across sports regardless of type. The
-originally guessed key names were directionally right; the real surprise was
-less about naming and more about *which fields are null for which sport*
-(distance and power are sport-conditional, HR and training load are not).
+Net finding: in the recorded sample, cycling activities carried a power field
+and no separate running-power field was observed for running activities; HR
+was populated broadly across sports regardless of type. This describes what
+was observed in that sample, not a guarantee about the API — an account with
+a running power meter (e.g. a Stryd) can populate running power through
+intervals.icu. The originally guessed key names were directionally right; the
+real surprise was less about naming and more about *which fields were null
+for which sport in the sample* (distance and power were sport-conditional, HR
+and training load were not).
 
 ## Events
 
-`events.json` recorded as `[]` (no upcoming planned events at record time), so
-the real field names for a planned event were not empirically confirmed here.
+The live account had no upcoming planned events at record time, so the real
+field names for a planned event were not empirically confirmed here.
 `_parse_event` reuses the same `start_date_local`/`start_date` pattern as
 activities on the assumption the calendar-event schema is consistent with it;
 this should be re-verified against a populated `events.json` before anything
@@ -91,9 +99,13 @@ strings it applies to. In one observed profile, `sportSettings` had 4 entries:
 | `Swim`, `OpenWaterSwim` | null | 190 | 165 | 0.8333333 | `"SECS_100M"` |
 | `Other` | null | 190 | 165 | null | null |
 
-(Values above are illustrative, not from a specific account — the shape is
-what matters: FTP is bike-only, HR-derived fields can be shared across
-sports, and threshold pace is per-sport and frequently absent.)
+(The `ftp`, `max_hr` and `lthr` values above are illustrative placeholders,
+not from a specific account — the shape is what matters: FTP is bike-only,
+HR-derived fields can be shared across sports, and threshold pace is
+per-sport and frequently absent. The Swim entry's `threshold_pace: 0.8333333`
+/ `pace_units: "SECS_100M"` pair is the exception: it is kept as a genuine
+observed value because it demonstrates a real unit-conversion fact about the
+API — see "Pace unit conversion" below — not because it identifies anyone.)
 
 Each entry also carries `power_zones` / `hr_zones` arrays (percentages of
 FTP/LTHR/max HR), not currently consumed by `get_zones()`.
