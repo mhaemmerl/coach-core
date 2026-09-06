@@ -80,8 +80,8 @@ def test_an_activity_with_a_missing_id_is_still_constructible():
     """Documents the actual behaviour rather than asserting it is desirable:
     a missing id becomes the string "None", which is harmless only because
     nothing reads it (see the test above)."""
-    from coach.icu import IcuClient
-    a = IcuClient._parse_activity({"start_date_local": "2026-09-02T17:48:17",
+    from coach.icu import IcuDataSource
+    a = IcuDataSource._parse_activity({"start_date_local": "2026-09-02T17:48:17",
                                    "type": "Run", "moving_time": 3600})
     assert a.id == "None"
     assert a.date == date(2026, 9, 2)
