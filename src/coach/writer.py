@@ -32,7 +32,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import date, time, timedelta
 from pathlib import Path
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Protocol, Sequence, runtime_checkable
 
 from coach.compiler import compile_session
 from coach.models import PlannedEvent, Session, Sport, WeekPlan
@@ -264,6 +264,7 @@ def apply_changes(client: _Writable, changes: Sequence[Change], ledger: Ledger,
     return list(changes)
 
 
+@runtime_checkable
 class LedgerStore(Protocol):
     """Where the record of "which events are ours" is kept.
 
