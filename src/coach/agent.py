@@ -1,0 +1,290 @@
+"""The unattended weekly job: plan, validate, write, log — no human in the loop.
+
+Runs from ``launchd`` on a Sunday evening with nobody watching, so the
+governing rule is fail closed: any uncertainty means no write. A missed
+week costs the athlete nothing; a corrupted or wiped calendar costs trust.
+
+The retry loop lives here: plan, validate, and if there are violations
+(including an empty plan, or a ``PlannerError`` from a malformed reply),
+re-plan with them as feedback. ``MAX_ATTEMPTS`` attempts, then abort
+without writing.
+
+An empty plan (``{"sessions": []}``) parses cleanly and ``validate_plan``
+returns no violations for it — it short-circuits before any rule runs. If
+that were accepted as a valid week, ``coach.writer.plan_changes`` would
+diff it against the calendar and emit a DELETE for every ledger-owned event
+in the write window, wiping the athlete's whole planned week because a
+model returned an empty list. So an empty plan is treated here as a
+failed attempt, exactly like a validator violation or a ``PlannerError``:
+it is retried with feedback, and if every attempt comes back empty the run
+aborts without ever calling ``plan_changes``.
+
+Two invariants hold whatever goes wrong:
+
+* ``_finish`` always runs. The outer handler catches ``Exception``, not a
+  list of known types — an unlisted exception used to escape before the
+  audit log was written and before the notification was sent, so a run that
+  crashed on unexpected planner output left literally no trace anywhere the
+  athlete would look.
+* ``report.changes`` always reflects what actually landed on the calendar,
+  including when a write failed part-way through. It is populated
+  incrementally by ``apply_changes``' ``on_applied`` hook rather than only
+  from its return value.
+"""
+from __future__ import annotations
+
+import logging
+import subprocess
+import traceback
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Callable
+
+from coach.config import MissingCredentials
+from coach.datasource import TrainingDataSource
+from coach.icu import IcuError
+from coach.llm import LlmProvider
+from coach.models import WeekPlan
+from coach.planner import PlannerError, plan_week
+from coach.policy import PolicyError, PolicySource
+from coach.schedule import schedule_week
+from coach.state import HISTORY_DAYS, derive_state
+from coach.validate import Violation, validate_plan
+from coach.writer import (BlastRadiusExceeded, Change, DuplicateSlot,
+                          LedgerError, LedgerStore, apply_changes, plan_changes)
+
+MAX_ATTEMPTS = 3
+
+# Guardrail failures we recognise and can describe plainly. Anything else is
+# a bug, reported with its type name and a traceback in the audit log — but
+# still reported, never escaping past `_finish`.
+_KNOWN_FAILURES = (IcuError, PolicyError, PlannerError, BlastRadiusExceeded,
+                   DuplicateSlot, LedgerError, MissingCredentials)
+
+log = logging.getLogger(__name__)
+
+# An `on run argv` handler, so the title and body are passed as *arguments*
+# rather than interpolated into the script source. AppleScript has no
+# single-quoted string literal, so the previous `repr()`-based interpolation
+# produced `display notification 'x' with title 'y'` — a syntax error (-2741)
+# on every single run, which `check=False` plus a bare `except: pass` hid
+# completely. Passing them as argv also means an apostrophe, a double quote
+# or a newline in a session name can neither break the script nor inject
+# AppleScript into it.
+_NOTIFY_SCRIPT = (
+    "on run argv",
+    "display notification (item 2 of argv) with title (item 1 of argv)",
+    "end run",
+)
+
+
+@dataclass
+class RunReport:
+    ok: bool
+    attempts: int = 0
+    changes: list[Change] = field(default_factory=list)
+    violations: list[Violation] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    error: str = ""
+    dry_run: bool = False
+    traceback: str = ""
+    skipped_events: int = 0
+
+
+def notify_argv(title: str, body: str) -> list[str]:
+    """The exact ``osascript`` command line ``notify`` runs.
+
+    Split out so a test can invoke it directly and assert the process exits
+    0 — the only kind of test that would have caught the notifier never
+    having worked, since every other test injects a fake notifier.
+    """
+    argv = ["osascript"]
+    for line in _NOTIFY_SCRIPT:
+        argv += ["-e", line]
+    return argv + [title, body]
+
+
+def notify(title: str, body: str) -> None:
+    """Best-effort macOS notification. Never fails the run, never fails silently.
+
+    A notification is guardrail 7's only channel to the athlete, so a failure
+    here must be visible somewhere: it is logged at WARNING (launchd captures
+    this run's stderr to ``logs/launchd.err.log``) instead of being swallowed.
+    It still never propagates — a broken notifier must not turn a good week
+    into a failed run.
+    """
+    try:
+        proc = subprocess.run(notify_argv(title, body), check=False,
+                              capture_output=True, text=True, timeout=10)
+    except Exception as exc:                       # osascript missing, timeout, ...
+        log.warning("notification could not be sent: %s: %s",
+                    type(exc).__name__, exc)
+        return
+    if proc.returncode != 0:
+        log.warning("notification failed: osascript exited %d: %s",
+                    proc.returncode, (proc.stderr or "").strip()[:400])
+
+
+def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
+               source: TrainingDataSource, llm: LlmProvider, today: date,
+               dry_run: bool = False, log_dir: Path | None = None,
+               notifier: Callable[[str, str], None] = notify) -> RunReport:
+    """Plan and write the coming week. Fails closed: any error means no writes.
+
+    Every collaborator is injected. The engine resolves no paths and reads no
+    environment: a server planning for many athletes constructs one of these
+    per athlete, in one process, with no global state between them.
+
+    ``log_dir``, when ``None``, skips writing the audit log entirely — but
+    ``_finish`` still always runs, so the notifier is still called and
+    ``report.changes`` still reflects whatever actually landed on the
+    calendar, even without a file on disk to show for it.
+    """
+    report = RunReport(ok=False, dry_run=dry_run)
+    plan: WeekPlan | None = None
+    # Bound to report.changes up front so whatever lands on the calendar is
+    # reported even if a later write raises — the audit log and the athlete's
+    # notification must never claim "no changes written" over a partial write.
+    applied: list[Change] = []
+    report.changes = applied
+    try:
+        policy = policy_source.load()
+        client = source
+        window = policy.principles.write_window_days
+
+        activities = client.get_activities(today - timedelta(days=HISTORY_DAYS), today)
+        zones = client.get_zones()
+        existing = client.get_events(today, today + timedelta(days=window))
+        report.skipped_events = int(getattr(client, "skipped_events", 0) or 0)
+        state = derive_state(activities, zones, today)
+
+        feedback: list[Violation] = []
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            report.attempts = attempt
+            try:
+                plan = plan_week(policy, state, today, feedback=feedback, runner=llm)
+            except PlannerError as exc:
+                violations = [Violation("planner_error", str(exc))]
+                report.violations = violations
+                feedback = violations
+                continue
+
+            if not plan.sessions:
+                # Fail closed before any validator rule runs: an empty plan
+                # would otherwise sail through `validate_plan` (which
+                # short-circuits on no sessions) and reach `plan_changes`,
+                # which would delete every ledger-owned event in the window.
+                violations = [Violation(
+                    "empty_plan",
+                    "the plan had zero sessions; an empty week is not "
+                    "acceptable — plan at least one session or explicitly "
+                    "keep sessions that are already appropriate")]
+                report.violations = violations
+                feedback = violations
+                continue
+
+            violations = validate_plan(plan, state, policy.principles,
+                                       policy.availability, today)
+            report.violations = violations
+            if not violations:
+                break
+            feedback = violations
+        else:
+            report.error = "planner could not produce a compliant week"
+            _finish(log_dir, today, report, plan, notifier)
+            return report
+
+        # Scheduling runs after validation and before reconciliation:
+        # validation does not look at times, and schedule_week never changes
+        # a date, so the guardrails stay authoritative over what gets
+        # trained while this only decides when within the chosen day. It
+        # never fails a run — any conflict comes back as a warning, not an
+        # exception.
+        plan, scheduling_warnings = schedule_week(plan, policy.availability.scheduling)
+        report.warnings = scheduling_warnings
+
+        ledger = ledger_store.load()
+        changes = plan_changes(plan, existing, ledger, today, window)
+        save = None if dry_run else (lambda: ledger_store.save(ledger))
+        report.changes = apply_changes(client, changes, ledger,
+                                       policy.principles.max_changes_per_run, dry_run,
+                                       save=save, on_applied=applied.append)
+        report.ok = True
+
+    except _KNOWN_FAILURES as exc:
+        report.error = str(exc)
+        report.changes = applied
+    except Exception as exc:
+        # Catch-all, deliberately broad. Whatever this is — a bug here, an
+        # unexpected shape from a dependency, an OSError writing the ledger —
+        # the run must still produce the two artefacts the athlete relies on:
+        # an audit log saying what happened, and a notification telling them
+        # to look. Failing closed is only useful if the failure is visible.
+        report.error = f"unexpected {type(exc).__name__}: {exc}"
+        report.traceback = traceback.format_exc()
+        report.changes = applied
+        log.exception("weekly run failed with an unexpected exception")
+
+    _finish(log_dir, today, report, plan, notifier)
+    return report
+
+
+def _finish(log_dir: Path | None, today: date, report: RunReport, plan: WeekPlan | None,
+            notifier: Callable[[str, str], None]) -> None:
+    if log_dir is not None:
+        _write_audit_log(log_dir, today, report, plan)
+    notifier("Training coach", _summary(report))
+
+
+def _summary(report: RunReport) -> str:
+    """One line for the notification. Says what landed, dry runs included."""
+    prefix = "DRY RUN — " if report.dry_run else ""
+    if report.ok:
+        verb = "would apply" if report.dry_run else "applied"
+        return (f"{prefix}{verb} {len(report.changes)} change(s) after "
+                f"{report.attempts} attempt(s)")
+    if report.changes:
+        # A partial write: some sessions are already on the calendar and
+        # already synced to the devices. Saying "no changes written" here
+        # would actively misinform the athlete about their own week.
+        return (f"{prefix}PARTIAL: {len(report.changes)} change(s) were written "
+                f"before the run failed. {report.error or 'plan rejected'}")
+    return f"{prefix}No changes written. {report.error or 'plan rejected'}"
+
+
+def _status(report: RunReport) -> str:
+    if report.ok:
+        return "OK"
+    return "PARTIAL" if report.changes else "REJECTED"
+
+
+def _write_audit_log(log_dir: Path, today: date, report: RunReport,
+                     plan: WeekPlan | None) -> None:
+    path = log_dir / f"{today.isoformat()}-weekly.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"# Weekly run {today.isoformat()} — {_status(report)}", "",
+             f"- attempts: {report.attempts}",
+             f"- dry run: {report.dry_run}",
+             f"- changes written: {len(report.changes)}"]
+    if report.skipped_events:
+        lines.append(f"- calendar events skipped as unparseable: "
+                     f"{report.skipped_events}")
+    if report.error:
+        lines += ["", f"**Error:** {report.error}"]
+    if report.traceback:
+        lines += ["", "## Unexpected exception", "```",
+                  report.traceback.rstrip(), "```"]
+    if report.violations:
+        lines += ["", "## Violations"] + [f"- [{v.rule}] {v.detail}" for v in report.violations]
+    if report.warnings:
+        lines += ["", "## Warnings"] + [f"- {w}" for w in report.warnings]
+    if plan is not None:
+        lines += ["", "## Planned week"]
+        lines += [f"- {s.date} {s.start_time.strftime('%H:%M') if s.start_time else '--:--'} "
+                  f"{s.sport.value} {s.name} "
+                  f"({s.duration_s // 60}min, {s.intensity.value})" for s in plan.sessions]
+    if report.changes:
+        header = "## Changes" if report.ok else "## Changes written before the failure"
+        lines += ["", header] + [f"- {c.describe()}" for c in report.changes]
+    path.write_text("\n".join(lines) + "\n")

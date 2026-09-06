@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+from coach.agent import run_weekly
+from coach.config import Settings
+from coach.icu import IcuDataSource
+from coach.llm import provider_from_env
+from coach.policy import YamlPolicySource, load_policy
+from coach.state import HISTORY_DAYS, derive_state
+from coach.writer import JsonLedgerStore
+
+
+def resolve_root() -> Path:
+    """The directory the CLI treats as project root.
+
+    Honours COACH_ROOT when set, otherwise the current working directory.
+    This lives in the CLI, not the engine: a "current directory" is a
+    meaningful concept for a person running a command, and a meaningless one
+    for a server planning for many athletes in a single process.
+    """
+    root = os.environ.get("COACH_ROOT")
+    return Path(root) if root else Path.cwd()
+
+
+def main(argv: list[str] | None = None) -> int:
+    # WARNING and above go to stderr, which launchd captures to
+    # logs/launchd.err.log — that is where a best-effort failure (a
+    # notification that could not be delivered, say) has to end up to be
+    # visible at all in an unattended run.
+    logging.basicConfig(level=logging.WARNING,
+                        format="%(levelname)s %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(prog="coach")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("state", help="print current training state")
+    for name in ("plan", "run"):
+        p = sub.add_parser(name, help="plan the coming week")
+        p.add_argument("--dry-run", action="store_true",
+                       help="compute changes without writing to the calendar")
+    ics = sub.add_parser("ics", help="write the planned window as an iCalendar file")
+    ics.add_argument("--out", default=None,
+                     help="output path (default: <repo>/logs/training.ics)")
+    args = parser.parse_args(argv)
+
+    if args.command == "state":
+        root = resolve_root()
+        client = IcuDataSource(Settings.from_env(root))
+        today = date.today()
+        s = derive_state(client.get_activities(today - timedelta(days=HISTORY_DAYS), today),
+                         client.get_zones(), today)
+        print(f"CTL {s.ctl}  ATL {s.atl}  form {s.form}")
+        print(f"28d: {s.bike_hours_28d}h bike, {s.run_km_28d}km run, "
+              f"longest run {s.longest_run_km_28d}km")
+        print(f"weekly hours (oldest first): "
+              f"{[round(x / 3600, 1) for x in s.weekly_duration_s]}")
+        return 0
+
+    if args.command == "ics":
+        from datetime import datetime as _dt
+        from pathlib import Path as _Path
+
+        from coach.icsfeed import build_ics
+
+        root = resolve_root()
+        policy = load_policy(root)
+        client = IcuDataSource(Settings.from_env(root))
+        today = date.today()
+        events = client.get_events(
+            today, today + timedelta(days=policy.principles.write_window_days))
+        text = build_ics(events, policy.availability.scheduling.timezone, _dt.now())
+        out = _Path(args.out) if args.out else root / "logs" / "training.ics"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, newline="")
+        print(f"wrote {len(events)} event(s) to {out}")
+        return 0
+
+    dry = args.dry_run or args.command == "plan"
+    root = resolve_root()
+    settings = Settings.from_env(root)
+    source = IcuDataSource(settings)
+    policy_source = YamlPolicySource(root)
+    ledger_store = JsonLedgerStore(root / "logs" / "ledger.json")
+    report = run_weekly(policy_source=policy_source, ledger_store=ledger_store,
+                        source=source, llm=provider_from_env(), today=date.today(),
+                        dry_run=dry, log_dir=root / "logs")
+    for c in report.changes:
+        print(c.describe())
+    if not report.ok:
+        print(f"FAILED: {report.error}", file=sys.stderr)
+        for v in report.violations:
+            print(f"  [{v.rule}] {v.detail}", file=sys.stderr)
+        return 1
+    print(f"{'Would apply' if dry else 'Applied'} {len(report.changes)} change(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
