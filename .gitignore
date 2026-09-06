@@ -16,3 +16,8 @@ build/
 # ledger are theirs; nothing generated at runtime is tracked here.
 logs/*
 !logs/.gitkeep
+
+# .banned-tokens configures the personal-data guard in
+# tests/test_no_personal_data.py. It holds the very strings that must never
+# be published, so it is local-only by construction and never committed.
+.banned-tokens

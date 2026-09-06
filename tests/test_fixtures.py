@@ -7,6 +7,10 @@ is a naive local wall-clock datetime.
 import json
 from pathlib import Path
 
+import pytest
+
+from tests.conftest import UNCONFIGURED_SKIP_REASON, load_banned_tokens
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -60,8 +64,18 @@ def test_events_fixture_is_a_list():
 
 
 def test_no_personal_data_in_fixtures():
-    banned = ("Redacted", "redacted", "redacted", "Example City")
+    """The fixtures are generated, so they must be synthetic all the way down.
+
+    The tokens are read from the same untracked source the tree-wide guard
+    uses (`tests/test_no_personal_data.py` explains why they are not written
+    down here), and this skips when none is configured. `test_fixtures.py`
+    used to carry its own cleartext copy of the list, which made this file a
+    second place the personal data was published from.
+    """
+    banned = load_banned_tokens()
+    if not banned:
+        pytest.skip(UNCONFIGURED_SKIP_REASON)
     for name in ("activities.json", "athlete.json", "events.json"):
         text = (FIXTURES / name).read_text()
         for token in banned:
-            assert token not in text, f"{token} found in {name}"
+            assert token not in text, f"a banned token was found in {name}"
