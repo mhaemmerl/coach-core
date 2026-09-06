@@ -67,3 +67,23 @@ def test_provider_from_env_rejects_an_unknown_provider(monkeypatch):
     with pytest.raises(ValueError) as exc:
         provider_from_env()
     assert "nope" in str(exc.value)
+
+
+@pytest.mark.parametrize("stdout,error_fragment", [
+    ("not json at all {", "Expecting"),
+    ('{"some_key": "value"}', "result"),
+    ('["not", "a", "dict"]', "indices"),
+])
+def test_claude_cli_provider_raises_on_malformed_envelope(stdout, error_fragment):
+    class Proc:
+        returncode = 0
+        stderr = ""
+
+    proc = Proc()
+    proc.stdout = stdout
+    provider = ClaudeCliProvider(runner=lambda argv, timeout: proc)
+    with pytest.raises(PlannerError) as exc:
+        provider("prompt")
+    error_message = str(exc.value)
+    assert "unexpected claude envelope" in error_message
+    assert error_fragment in error_message
