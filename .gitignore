@@ -7,6 +7,11 @@ dist/
 build/
 *.egg-info/
 
+# policy/ holds a real user's own race goals and daily availability. It is
+# materialized from policy.example/ by tests/conftest.py on a fresh
+# checkout and must never be tracked.
+/policy/
+
 # logs/ holds only the .gitkeep in this repo. A user's own audit logs and
 # ledger are theirs; nothing generated at runtime is tracked here.
 logs/*

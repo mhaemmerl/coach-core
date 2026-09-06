@@ -193,6 +193,7 @@ def load_policy(root: Path) -> Policy:
             f"to point at the project root, or run from the repo directory): {exc}"
         ) from exc
 
+
 class PolicySource(Protocol):
     """Where a Policy comes from.
 
