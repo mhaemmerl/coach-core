@@ -1,0 +1,27 @@
+{
+  "id": "i1",
+  "sportSettings": [
+    {
+      "ftp": 200,
+      "lthr": 160,
+      "max_hr": 190,
+      "threshold_pace": null,
+      "types": [
+        "Ride",
+        "VirtualRide",
+        "GravelRide"
+      ]
+    },
+    {
+      "ftp": null,
+      "lthr": 170,
+      "max_hr": 190,
+      "threshold_pace": null,
+      "types": [
+        "Run",
+        "VirtualRun",
+        "TrailRun"
+      ]
+    }
+  ]
+}
