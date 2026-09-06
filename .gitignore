@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# logs/ holds only the .gitkeep in this repo. A user's own audit logs and
+# ledger are theirs; nothing generated at runtime is tracked here.
+logs/*
+!logs/.gitkeep
