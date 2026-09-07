@@ -622,13 +622,21 @@ def test_a_failure_before_any_write_still_reports_no_changes(repo):
 # --- I7: skipped calendar events are surfaced in the audit log -------------
 
 def test_skipped_calendar_events_are_counted_in_the_audit_log(repo):
+    # A run fetches two event windows — the write window ahead of today, and
+    # last week for the coverage check — and `get_events` *replaces*
+    # `skipped_events` on each call rather than accumulating it. So the agent
+    # has to read the count after each call and sum. Giving the two windows
+    # different counts is what pins that down: reading once at the end would
+    # report 1 here, and summing a single reused value would report 6.
     class ClientWithSkips(FakeClient):
-        skipped_events = 3
+        def get_events(self, oldest, newest):
+            self.skipped_events = 3 if newest > TODAY else 1
+            return []
 
     run_weekly(**_kwargs(repo, ClientWithSkips(), FakeLlm(good_plan()),
                          dry_run=False, notifier=lambda t, b: None))
     text = (repo / "logs" / f"{TODAY.isoformat()}-weekly.md").read_text()
-    assert "skipped as unparseable: 3" in text
+    assert "skipped as unparseable: 4" in text
 
 
 # --- M7: a dry run says so, unmistakably ----------------------------------
@@ -784,3 +792,81 @@ def test_a_construction_failure_with_an_unwritable_audit_log_still_notifies(
 
     assert len(seen) == 1
     assert "cannot create 'logs'" in caplog.text
+
+
+# --- Coverage of last week is reported every run --------------------------
+
+class ClientWithLastWeek(FakeClient):
+    """Reports a session this system wrote last week, and no activity for it.
+
+    The two `get_events` windows are distinguished by date: the write window
+    starts at today, the coverage window ends at it.
+    """
+
+    def get_events(self, oldest, newest):
+        if newest > TODAY:
+            return []
+        return [PlannedEvent(id="e1", date=date(2026, 9, 2), sport=Sport.BIKE,
+                             name="Turbo", description="", moving_time_s=3600)]
+
+
+def _own_e1(repo):
+    (repo / "logs").mkdir(exist_ok=True)
+    (repo / "logs" / "ledger.json").write_text(json.dumps({"e1": "2026-09-02"}))
+
+
+def test_the_audit_log_reports_last_weeks_coverage(repo):
+    _own_e1(repo)
+    run_weekly(**_kwargs(repo, ClientWithLastWeek(), FakeLlm(good_plan()),
+                         dry_run=True, notifier=lambda t, b: None))
+    text = (repo / "logs" / f"{TODAY.isoformat()}-weekly.md").read_text()
+    assert "## Coverage" in text
+    assert "accounted for: 0/1" in text
+    assert "2026-09-02 BIKE Turbo" in text
+
+
+def test_coverage_is_reported_on_a_rejected_run_too(repo):
+    """The reason coverage is computed before the planning loop.
+
+    A run that refuses to plan is exactly when a distrusted ramp baseline
+    matters most — if last week is invisible, the ceiling that rejected the
+    plan was computed from a week with a hole in it. Reporting coverage only
+    on successful runs would hide it precisely when it explains the failure.
+    """
+    _own_e1(repo)
+    report = run_weekly(**_kwargs(repo, ClientWithLastWeek(), FakeLlm(bad_plan()),
+                                  dry_run=False, notifier=lambda t, b: None))
+    assert report.ok is False
+    text = (repo / "logs" / f"{TODAY.isoformat()}-weekly.md").read_text()
+    assert "REJECTED" in text
+    assert "## Coverage" in text
+    assert "2026-09-02 BIKE Turbo" in text
+
+
+def test_a_covered_week_reports_no_unaccounted_sessions(repo):
+    class Covered(ClientWithLastWeek):
+        def get_activities(self, oldest, newest):
+            # Keeps the base fixture's activity so the ramp baseline is
+            # unchanged and this test fails only on what it is about.
+            return super().get_activities(oldest, newest) + [
+                Activity(id="a1", date=date(2026, 9, 2), sport=Sport.BIKE,
+                         moving_time_s=3600, distance_m=30000,
+                         training_load=60, average_hr=140, average_power_w=200)]
+
+    _own_e1(repo)
+    report = run_weekly(**_kwargs(repo, Covered(), FakeLlm(good_plan()),
+                                  dry_run=True, notifier=lambda t, b: None))
+    assert report.coverage.complete
+    text = (repo / "logs" / f"{TODAY.isoformat()}-weekly.md").read_text()
+    assert "accounted for: 1/1" in text
+    assert "unaccounted for" not in text
+
+
+def test_events_the_athlete_owns_are_not_counted_against_coverage(repo):
+    """Same client, empty ledger: the event is theirs, so there is nothing
+    for this system to account for and no alarm to raise."""
+    report = run_weekly(**_kwargs(repo, ClientWithLastWeek(), FakeLlm(good_plan()),
+                                  dry_run=True, notifier=lambda t, b: None))
+    assert report.coverage.planned_count == 0
+    text = (repo / "logs" / f"{TODAY.isoformat()}-weekly.md").read_text()
+    assert "nothing to account for" in text

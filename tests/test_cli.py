@@ -267,3 +267,84 @@ def test_ics_reports_an_unwritable_output_path_instead_of_a_traceback(
 
     assert cli_mod.main(["ics", "--out", str(blocker / "sub" / "t.ics")]) == 1
     assert capsys.readouterr().err.startswith("FAILED: ")
+
+
+# --- `coach doctor` --------------------------------------------------------
+
+class _FakeIcu:
+    """Enough of `IcuDataSource` for the diagnostic, including the raw call."""
+
+    def __init__(self, settings):
+        pass
+
+    def get_zones(self):
+        from coach.models import Zones
+        return Zones(250, None, 190)          # no run threshold pace
+
+    def get_activities(self, oldest, newest):
+        return []
+
+    def get_events(self, oldest, newest):
+        return []
+
+    def get_activities_raw(self, oldest, newest):
+        return [{"id": "i1", "type": "VirtualRide", "moving_time": 3600,
+                 "start_date_local": "2026-09-02T18:00:00",
+                 "icu_training_load": 70, "device_name": "Whatever"}]
+
+
+def test_doctor_reports_zones_activities_and_the_fields_that_exist(
+        tmp_path, monkeypatch, capsys):
+    """The point of the last section: field names are *discovered*, not looked
+    up. `device_name` is not in `_ACTIVITY_KEYS` and not in any fixture, so it
+    can only appear in this output by having been read off the payload."""
+    _patch_collaborators(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli_mod, "IcuDataSource", _FakeIcu)
+
+    assert cli_mod.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "VirtualRide" in out
+    assert "device_name" in out
+    assert "not set" in out                    # the missing threshold pace
+    assert "docs/indoor-training.md" in out
+
+
+def test_doctor_returns_before_the_run_path_reads_dry_run(tmp_path, monkeypatch):
+    """Only `plan` and `run` define `--dry-run`. If `doctor` fell through to
+    the run/plan tail it would die on `args.dry_run` with an AttributeError
+    outside any handler, so a clean exit code is what proves it returns early."""
+    _patch_collaborators(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli_mod, "IcuDataSource", _FakeIcu)
+    assert cli_mod.main(["doctor", "--days", "3"]) == 0
+
+
+def test_doctor_reports_an_api_failure_instead_of_raising(tmp_path, monkeypatch, capsys):
+    class Broken(_FakeIcu):
+        def get_zones(self):
+            raise IcuError("intervals.icu returned 500")
+
+    _patch_collaborators(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli_mod, "IcuDataSource", Broken)
+
+    assert cli_mod.main(["doctor"]) == 1
+    assert "FAILED: IcuError" in capsys.readouterr().err
+
+
+def test_doctor_says_so_plainly_when_no_activities_come_back(
+        tmp_path, monkeypatch, capsys):
+    """The most alarming case, and the one most easily misread as 'fine'.
+
+    An empty list is what a wholly invisible training week looks like from
+    here, so it must not render as a bare count of zero.
+    """
+    class Empty(_FakeIcu):
+        def get_activities_raw(self, oldest, newest):
+            return []
+
+    _patch_collaborators(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli_mod, "IcuDataSource", Empty)
+
+    assert cli_mod.main(["doctor"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "No activities came back at all" in out
+    assert "none of it is reaching" in out

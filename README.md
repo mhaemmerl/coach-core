@@ -50,6 +50,29 @@ otherwise the current working directory.
     coach run               # plan and write the coming week
     coach run --dry-run     # same as `coach plan`
     coach ics [--out PATH]  # write the planned window as an .ics file (default: logs/training.ics)
+    coach doctor [--days N] # what the intervals.icu API actually shows this system
+
+### `coach doctor`
+
+A read-only diagnostic for one question the rest of the system cannot ask on
+its own: **is the training you did visible to this tool at all?**
+
+Planning reads your activities through the intervals.icu API, and an activity
+that reaches intervals.icu by a route the API does not expose — Strava is the
+known case — is invisible here while looking perfectly present in the web UI.
+A week of training that arrives that way silently understates the ramp
+baseline, and every week planned afterwards is smaller than it should be. See
+[docs/indoor-training.md](docs/indoor-training.md).
+
+`coach doctor` prints your configured zones, how much of last week's planned
+training came back as activities, the activities the API returned, and the
+union of JSON field names those activities actually carry. That last section
+is deliberately a discovery rather than a lookup: which field identifies an
+activity's origin is not yet established, and guessing a name would print a
+confident `None` instead of an answer.
+
+The diagnosis is the comparison between that output and the sessions you know
+you trained. Only you can make it.
 
 ## How it decides
 
@@ -169,9 +192,10 @@ undeliverable notifications go there and nowhere else.
 The end-of-run notification shells out to `osascript`, so it only appears on
 macOS. On Linux or Windows the run is unaffected — it just logs a warning to
 stderr each time instead. The portable channel is the audit log: every run
-writes `logs/<date>-weekly.md` saying what was planned, what was written, and
-why anything was refused. That file is the record to read; the notification
-is only a nudge to go and read it.
+writes `logs/<date>-weekly.md` saying what was planned, what was written,
+why anything was refused, and — under `## Coverage` — how much of last week's
+planned training actually came back as activities. That file is the record to
+read; the notification is only a nudge to go and read it.
 
 ## Attribution
 

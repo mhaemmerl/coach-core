@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Callable
 
 from coach.config import MissingCredentials
+from coach.coverage import CoverageReport, assess_coverage
+from coach.coverage import describe as describe_coverage
 from coach.datasource import TrainingDataSource
 from coach.icu import IcuError
 from coach.llm import LlmProvider
@@ -59,7 +61,7 @@ from coach.models import WeekPlan
 from coach.planner import PlannerError, plan_week
 from coach.policy import PolicyError, PolicySource
 from coach.schedule import schedule_week
-from coach.state import HISTORY_DAYS, derive_state
+from coach.state import HISTORY_DAYS, derive_state, last_complete_week_end
 from coach.validate import Violation, validate_plan
 from coach.writer import (BlastRadiusExceeded, Change, DuplicateSlot,
                           LedgerError, LedgerStore, apply_changes, plan_changes)
@@ -100,6 +102,10 @@ class RunReport:
     dry_run: bool = False
     traceback: str = ""
     skipped_events: int = 0
+    # Optional, and defaulted: `report_construction_failure` builds a bare
+    # RunReport for failures that happen before any data source exists, so
+    # nothing here may be required.
+    coverage: CoverageReport | None = None
 
 
 def notify_argv(title: str, body: str) -> list[str]:
@@ -138,6 +144,17 @@ def notify(title: str, body: str) -> None:
                     proc.returncode, (proc.stderr or "").strip()[:400])
 
 
+def _skipped(source: TrainingDataSource) -> int:
+    """Unparseable events from the *most recent* ``get_events`` call.
+
+    ``IcuDataSource.get_events`` assigns ``skipped_events`` rather than
+    accumulating it, so a run that fetches two windows must read the count
+    after each call. ``getattr`` because the count is an implementation
+    detail of that adapter, not part of the ``TrainingDataSource`` port.
+    """
+    return int(getattr(source, "skipped_events", 0) or 0)
+
+
 def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
                source: TrainingDataSource, llm: LlmProvider, today: date,
                dry_run: bool = False, log_dir: Path | None = None,
@@ -167,8 +184,28 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
         activities = source.get_activities(today - timedelta(days=HISTORY_DAYS), today)
         zones = source.get_zones()
         existing = source.get_events(today, today + timedelta(days=window))
-        report.skipped_events = int(getattr(source, "skipped_events", 0) or 0)
+        skipped = _skipped(source)
         state = derive_state(activities, zones, today)
+
+        # How much of last week's planned training actually came back as
+        # activities. Computed here, before the planning loop, so it is
+        # reported on rejected runs too: a run that refuses to plan is
+        # exactly when a distrusted ramp baseline matters most.
+        #
+        # The window is the last complete Mon-Sun week deliberately — that is
+        # the same week `_weekly_durations` draws the ramp baseline from, so
+        # the number reported is about the quantity actually at risk rather
+        # than an approximation of it.
+        week_end = last_complete_week_end(today)
+        week_start = week_end - timedelta(days=6)
+        ledger = ledger_store.load()
+        past_events = source.get_events(week_start, week_end)
+        # `get_events` *assigns* skipped_events rather than accumulating, so
+        # each call has to be read before the next one runs. Reading it once
+        # at the end would silently report only the second window's count.
+        report.skipped_events = skipped + _skipped(source)
+        report.coverage = assess_coverage(past_events, activities, ledger,
+                                          week_start, week_end)
 
         feedback: list[Violation] = []
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -215,7 +252,6 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
         plan, scheduling_warnings = schedule_week(plan, policy.availability.scheduling)
         report.warnings = scheduling_warnings
 
-        ledger = ledger_store.load()
         changes = plan_changes(plan, existing, ledger, today, window)
         save = None if dry_run else (lambda: ledger_store.save(ledger))
         report.changes = apply_changes(source, changes, ledger,
@@ -314,6 +350,10 @@ def _write_audit_log(log_dir: Path, today: date, report: RunReport,
     if report.skipped_events:
         lines.append(f"- calendar events skipped as unparseable: "
                      f"{report.skipped_events}")
+    if report.coverage is not None and report.coverage.rows:
+        cov = report.coverage
+        lines.append(f"- last week accounted for: {cov.seen_slots}/"
+                     f"{cov.planned_count} planned session(s) seen as activities")
     if report.error:
         lines += ["", f"**Error:** {report.error}"]
     if report.traceback:
@@ -323,6 +363,8 @@ def _write_audit_log(log_dir: Path, today: date, report: RunReport,
         lines += ["", "## Violations"] + [f"- [{v.rule}] {v.detail}" for v in report.violations]
     if report.warnings:
         lines += ["", "## Warnings"] + [f"- {w}" for w in report.warnings]
+    if report.coverage is not None:
+        lines += ["", "## Coverage"] + describe_coverage(report.coverage)
     if plan is not None:
         lines += ["", "## Planned week"]
         lines += [f"- {s.date} {s.start_time.strftime('%H:%M') if s.start_time else '--:--'} "

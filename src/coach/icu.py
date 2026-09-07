@@ -135,6 +135,25 @@ class IcuDataSource:
         ) or []
         return [self._parse_activity(a) for a in raw]
 
+    def get_activities_raw(self, oldest: date, newest: date) -> list[dict[str, Any]]:
+        """Activities as the API returns them, undecoded.
+
+        For diagnostics only — ``coach doctor`` uses this to report which
+        fields actually exist on real activities, which is a question
+        ``get_activities`` cannot answer because ``_parse_activity``
+        projects the payload onto ``Activity`` and discards the rest.
+
+        Deliberately *not* on the ``TrainingDataSource`` protocol: the engine
+        works in terms of ``coach.models`` types and must never grow a
+        dependency on a platform's JSON shape. Only the diagnostic, which is
+        about that shape, may look at this.
+        """
+        raw = self._request(
+            "GET", self._athlete_path("/activities"),
+            params={"oldest": oldest.isoformat(), "newest": newest.isoformat()},
+        ) or []
+        return [a for a in raw if isinstance(a, dict)]
+
     def get_events(self, oldest: date, newest: date) -> list[PlannedEvent]:
         """Planned events in the window, skipping any this client cannot parse.
 
@@ -149,7 +168,11 @@ class IcuDataSource:
         Skipping is *counted*, not silent: ``skipped_events`` holds the count
         from the most recent call and the agent surfaces it in the audit log,
         so a real schema change shows up as a suddenly large number rather
-        than hiding as an empty calendar.
+        than hiding as an empty calendar. Note the assignment below: the
+        count is *replaced* per call, not accumulated. A caller that fetches
+        more than one window in a run — ``coach.agent.run_weekly`` fetches
+        the write window and last week — must read it after each call and sum,
+        or it silently reports only the last window's skips.
         """
         raw = self._request(
             "GET", self._athlete_path("/events"),
