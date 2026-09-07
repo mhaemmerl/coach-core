@@ -9,10 +9,12 @@ from pathlib import Path
 
 from coach.agent import notify, report_construction_failure, run_weekly
 from coach.config import Settings
+from coach.coverage import assess_coverage
+from coach.coverage import describe as describe_coverage
 from coach.icu import IcuDataSource
 from coach.llm import provider_from_env
 from coach.policy import YamlPolicySource, load_policy
-from coach.state import HISTORY_DAYS, derive_state
+from coach.state import HISTORY_DAYS, derive_state, last_complete_week_end
 from coach.writer import JsonLedgerStore
 
 
@@ -51,6 +53,83 @@ def _fail(exc: Exception) -> int:
     return 1
 
 
+def _pace(s_per_km: float | None) -> str:
+    if not s_per_km:
+        return "not set"
+    return f"{int(s_per_km) // 60}:{int(s_per_km) % 60:02d}/km"
+
+
+def _doctor(root: Path, today: date, days: int) -> int:
+    """Report what the intervals.icu API actually shows this system.
+
+    A read-only diagnostic for one question the rest of the system cannot ask
+    on its own: *is the training I did visible here at all?* `coach` plans
+    against activities read through the API, and an activity that reaches
+    intervals.icu by a route the API does not expose — Strava is the known
+    case — is invisible to it while looking perfectly present in the web UI.
+    A week of indoor training that arrives that way silently shrinks the ramp
+    baseline and every week planned after it. See `docs/indoor-training.md`.
+
+    Nothing here is inferred. The last section prints the union of JSON keys
+    the API actually returned rather than reading any particular field name:
+    which field identifies an activity's origin is exactly what is not yet
+    established, and guessing a name would produce a confident `None` instead
+    of an answer. The diagnosis is the comparison between this output and the
+    sessions you know you trained, and only you can make it.
+    """
+    client = IcuDataSource(Settings.from_env(root))
+    week_end = last_complete_week_end(today)
+    week_start = week_end - timedelta(days=6)
+    listed_from = today - timedelta(days=days)
+
+    zones = client.get_zones()
+    print("Zones (intervals.icu sport settings)")
+    print(f"  bike FTP            {f'{zones.ftp_w} W' if zones.ftp_w else 'not set'}")
+    print(f"  run threshold pace  {_pace(zones.threshold_pace_s_per_km)}")
+    if zones.threshold_pace_s_per_km is None:
+        print("                      ^ while this is unset, intervals.icu strips "
+              "pace targets from")
+        print("                        the Garmin export and the step reaches the "
+              "device bare.")
+    print(f"  run LTHR            "
+          f"{f'{zones.run_lthr} bpm' if zones.run_lthr else 'not set'}")
+    print(f"  max HR              "
+          f"{f'{zones.max_hr} bpm' if zones.max_hr else 'not set'}")
+
+    # Activities are fetched from whichever is earlier, the listing window or
+    # the coverage week, so a short --days can never make coverage report
+    # sessions as missing merely because it did not ask for them.
+    activities = client.get_activities(min(listed_from, week_start), today)
+    ledger = JsonLedgerStore(root / "logs" / "ledger.json").load()
+    report = assess_coverage(client.get_events(week_start, week_end),
+                             activities, ledger, week_start, week_end)
+    print("\nCoverage")
+    for line in describe_coverage(report):
+        print(f"  {line}")
+
+    raw = client.get_activities_raw(listed_from, today)
+    print(f"\nActivities the API returned since {listed_from}: {len(raw)}")
+    for a in sorted(raw, key=lambda d: str(d.get("start_date_local") or "")):
+        day = str(a.get("start_date_local") or "?")[:10]
+        secs = a.get("moving_time") or 0
+        print(f"  {day}  {str(a.get('type') or '?'):<14} "
+              f"{secs // 60:>4} min  load {a.get('icu_training_load')}")
+
+    keys = sorted({k for a in raw for k in a})
+    if keys:
+        print(f"\nFields present across those activities ({len(keys)}):")
+        print(f"  {', '.join(keys)}")
+    else:
+        print("\nNo activities came back at all, so there are no fields to "
+              "inspect. If you\ntrained in this window, none of it is reaching "
+              "`coach` and every week it plans\nfrom here is built on nothing.")
+
+    print("\nCompare the list above against what you actually trained. A session "
+          "you rode\nthat is missing here is invisible to `coach` — see "
+          "docs/indoor-training.md.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # WARNING and above go to stderr. This command is expected to run once a
     # week unattended, typically on a Sunday evening; whatever schedules it
@@ -69,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     ics = sub.add_parser("ics", help="write the planned window as an iCalendar file")
     ics.add_argument("--out", default=None,
                      help="output path (default: <repo>/logs/training.ics)")
+    doctor = sub.add_parser(
+        "doctor", help="check what the intervals.icu API actually shows this system")
+    doctor.add_argument("--days", type=int, default=14,
+                        help="how far back to list activities (default: 14)")
     args = parser.parse_args(argv)
 
     if args.command == "state":
@@ -109,6 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             return _fail(exc)
         return 0
+
+    if args.command == "doctor":
+        try:
+            return _doctor(resolve_root(), date.today(), args.days)
+        except Exception as exc:
+            return _fail(exc)
 
     dry = args.dry_run or args.command == "plan"
     root = resolve_root()
