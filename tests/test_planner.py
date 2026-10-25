@@ -445,3 +445,28 @@ def test_prompt_asks_for_heart_rate_when_preference_is_hr():
     lowered = p.lower()
     assert "every run step must use a heart-rate target" in lowered
     assert "every run step must use a pace target" not in lowered
+
+
+# --- optional ramp, fixed weekly cap ----------------------------------------
+
+def _policy_with(**principle_overrides):
+    return POLICY.model_copy(update={
+        "principles": POLICY.principles.model_copy(update=principle_overrides)})
+
+
+def test_prompt_omits_the_ramp_limit_when_disabled():
+    p = build_prompt(_policy_with(max_weekly_ramp_pct=None), STATE, TODAY)
+    assert "[weekly_ramp]" not in p
+    assert "462" not in p
+
+
+def test_prompt_states_the_weekly_hour_cap_in_minutes():
+    p = build_prompt(_policy_with(max_weekly_ramp_pct=None, max_weekly_hours=8),
+                     STATE, TODAY)
+    assert "[weekly_cap]" in p
+    assert "480 min" in p
+
+
+def test_prompt_has_no_weekly_cap_line_when_unset():
+    p = build_prompt(POLICY, STATE, TODAY)
+    assert "[weekly_cap]" not in p

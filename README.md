@@ -83,7 +83,7 @@ rejects any plan breaching them; they are not suggestions in a prompt.
 
 ### Guardrails
 
-The planner must satisfy sixteen rules before writing a plan:
+The planner must satisfy seventeen rules before writing a plan:
 
 1. **past_date** — All sessions must be after today
 2. **write_window** — All sessions must be within the write window (default 14 days, adjustable: `write_window_days`)
@@ -95,12 +95,13 @@ The planner must satisfy sixteen rules before writing a plan:
 8. **mixed_target_family** — Every step in one session must share the same target family (power, HR or pace); intervals.icu can only forward one family per workout to Garmin, and mixing silently drops every target in the session
 9. **pace_target_without_threshold** — No pace-family target is allowed while the athlete has no run threshold pace configured in intervals.icu (see "Getting targets onto the watch" below)
 10. **plan_span** — Sessions must span 7 calendar days or fewer
-11. **weekly_ramp** — Weekly volume cannot exceed the most recent COMPLETE week by more than 10% (adjustable: `max_weekly_ramp_pct`); the most recently finished week as of `today` is the baseline
-12. **rest_days** — Minimum 1 rest day per week (adjustable: `min_rest_days_per_week`)
-13. **consecutive_hard** — Maximum 2 consecutive hard days (adjustable: `max_consecutive_hard_days`)
-14. **long_run_duration** — Long runs capped at 180 min (adjustable: `long_run.max_duration_min`)
-15. **long_run_share** — When more than one run is planned that week, the long run is capped at 60% of weekly run time (adjustable: `long_run.max_share_of_weekly_run_time`)
-16. **availability** — Sessions must fit within daily availability slots
+11. **weekly_ramp** — Weekly volume cannot exceed the most recent COMPLETE week by more than 10% (adjustable: `max_weekly_ramp_pct`); the most recently finished week as of `today` is the baseline. Set `max_weekly_ramp_pct: null` to switch the rule off
+12. **weekly_cap** — Optional: weekly volume cannot exceed a fixed number of hours (`max_weekly_hours`, off when absent). Useful instead of the ramp rule when the athlete sets the volume directly
+13. **rest_days** — Minimum 1 rest day per week (adjustable: `min_rest_days_per_week`)
+14. **consecutive_hard** — Maximum 2 consecutive hard days (adjustable: `max_consecutive_hard_days`)
+15. **long_run_duration** — Long runs capped at 180 min (adjustable: `long_run.max_duration_min`)
+16. **long_run_share** — When more than one run is planned that week, the long run is capped at 60% of weekly run time (adjustable: `long_run.max_share_of_weekly_run_time`)
+17. **availability** — Sessions must fit within daily availability slots
 
 **Blast radius cap:** `max_changes_per_run` (currently 16) limits the total
 number of calendar mutations (creates, updates, deletes) in a single run. A
@@ -166,7 +167,8 @@ included an unusually large week, a light week followed by a return to normal
 volume can fail the 10% ramp check, and the planner will abort with "planner
 could not produce a compliant week". This fails safely (nothing is written)
 and is logged. To allow recovery weeks, raise `max_weekly_ramp_pct` in
-`policy/principles.yaml`.
+`policy/principles.yaml`, or set it to `null` and bound the week with
+`max_weekly_hours` instead.
 
 ### The week boundary is Sunday, and the hour you run it matters
 

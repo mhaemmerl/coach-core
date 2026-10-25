@@ -572,3 +572,43 @@ def test_accepts_power_only_ride_when_threshold_pace_is_not_set():
     plan = _plan_with_target("200-240w", sport=Sport.BIKE)
     st = _state_with_threshold_pace(None)
     assert "pace_target_without_threshold" not in rules(plan, st)
+
+
+# --- optional ramp, fixed weekly cap ----------------------------------------
+
+def _rules_with(plan, st=None, **principle_overrides):
+    principles = POLICY.principles.model_copy(update=principle_overrides)
+    return {v.rule for v in validate_plan(plan, st or state(), principles,
+                                          POLICY.availability, TODAY)}
+
+
+def test_ramp_rule_is_skipped_when_disabled_in_policy():
+    # Last week 60 min; a 10% ramp would refuse 300 min. With the ramp
+    # disabled (null) the jump is the athlete's call, not the validator's.
+    plan = WeekPlan(sessions=(session(date(2026, 9, 8), minutes=60),
+                              session(date(2026, 9, 12), Sport.BIKE, 240),))
+    assert "weekly_ramp" not in _rules_with(plan, state(last_week_minutes=60),
+                                            max_weekly_ramp_pct=None)
+
+
+def test_refuses_a_week_above_the_weekly_hour_cap():
+    plan = WeekPlan(sessions=(session(date(2026, 9, 9), Sport.BIKE, 90),
+                              session(date(2026, 9, 12), Sport.BIKE, 240),
+                              session(date(2026, 9, 13), Sport.BIKE, 210),))
+    # 540 min against a 8 h (480 min) cap
+    assert "weekly_cap" in _rules_with(plan, max_weekly_ramp_pct=None,
+                                       max_weekly_hours=8)
+
+
+def test_a_week_at_the_weekly_hour_cap_is_accepted():
+    plan = WeekPlan(sessions=(session(date(2026, 9, 9), Sport.BIKE, 30),
+                              session(date(2026, 9, 12), Sport.BIKE, 240),
+                              session(date(2026, 9, 13), Sport.BIKE, 210),))
+    assert "weekly_cap" not in _rules_with(plan, max_weekly_ramp_pct=None,
+                                           max_weekly_hours=8)
+
+
+def test_weekly_cap_is_skipped_when_not_set():
+    plan = WeekPlan(sessions=(session(date(2026, 9, 12), Sport.BIKE, 240),
+                              session(date(2026, 9, 13), Sport.BIKE, 210),))
+    assert "weekly_cap" not in _rules_with(plan, max_weekly_hours=None)

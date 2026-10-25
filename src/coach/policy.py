@@ -180,7 +180,9 @@ class LongRunLimits(BaseModel):
 
 
 class Principles(BaseModel):
-    max_weekly_ramp_pct: float = Field(ge=0, le=100)
+    # null disables the ramp rule; the weekly hour cap can bound the week instead
+    max_weekly_ramp_pct: float | None = Field(ge=0, le=100)
+    max_weekly_hours: float | None = Field(default=None, gt=0)
     min_rest_days_per_week: int = Field(ge=0, le=7)
     max_consecutive_hard_days: int = Field(ge=1, le=7)
     long_run: LongRunLimits

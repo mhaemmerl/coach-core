@@ -40,6 +40,7 @@ def validate_plan(plan: WeekPlan, state: TrainingState, principles: Principles,
     v += _pace_target_without_threshold(plan, state)
     v += _plan_span(plan)
     v += _ramp(plan, state, principles)
+    v += _weekly_cap(plan, principles)
     v += _rest_days(plan, principles)
     v += _consecutive_hard(plan, principles)
     v += _long_run(plan, principles)
@@ -405,9 +406,11 @@ def ramp_baseline_s(state: TrainingState) -> int:
 def ramp_allowance_s(state: TrainingState, principles: Principles) -> float | None:
     """Maximum total weekly seconds the ramp cap permits.
 
-    ``None`` when the rule cannot apply because there is no history to ramp
-    from.
+    ``None`` when the rule cannot apply: it is disabled in the policy, or
+    there is no history to ramp from.
     """
+    if principles.max_weekly_ramp_pct is None:
+        return None
     baseline = ramp_baseline_s(state)
     if baseline == 0:
         return None
@@ -417,7 +420,7 @@ def ramp_allowance_s(state: TrainingState, principles: Principles) -> float | No
 def _ramp(plan: WeekPlan, state: TrainingState, principles: Principles) -> list[Violation]:
     allowed = ramp_allowance_s(state, principles)
     if allowed is None:
-        return []          # no history to ramp from; the rule cannot apply
+        return []          # disabled, or no history to ramp from
     baseline = ramp_baseline_s(state)
     if plan.total_duration_s > allowed:
         return [Violation(
@@ -426,6 +429,26 @@ def _ramp(plan: WeekPlan, state: TrainingState, principles: Principles) -> list[
             f"{allowed / 60:.0f}min ({principles.max_weekly_ramp_pct}% above the "
             f"most recent complete week's {baseline // 60}min)")]
     return []
+
+
+def weekly_cap_s(principles: Principles) -> float | None:
+    """Maximum total weekly seconds, or ``None`` when no cap is set.
+
+    Shared with ``coach.planner`` so the prompt states the cap enforced here.
+    """
+    if principles.max_weekly_hours is None:
+        return None
+    return principles.max_weekly_hours * 3600
+
+
+def _weekly_cap(plan: WeekPlan, principles: Principles) -> list[Violation]:
+    cap = weekly_cap_s(principles)
+    if cap is None or plan.total_duration_s <= cap:
+        return []
+    return [Violation(
+        "weekly_cap",
+        f"planned {plan.total_duration_s // 60}min exceeds the weekly cap of "
+        f"{cap / 60:.0f}min ({principles.max_weekly_hours:g} h)")]
 
 
 def _rest_days(plan: WeekPlan, principles: Principles) -> list[Violation]:

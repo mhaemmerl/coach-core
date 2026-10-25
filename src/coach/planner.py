@@ -26,7 +26,7 @@ from typing import Callable, Sequence, TypeVar
 from coach.models import (Block, Intensity, Session, Sport, Step, TrainingState,
                           WeekPlan, Zones)
 from coach.policy import Athlete, Policy, Principles, Race, WEEKDAYS
-from coach.validate import Violation, ramp_allowance_s, ramp_baseline_s
+from coach.validate import Violation, ramp_allowance_s, ramp_baseline_s, weekly_cap_s
 
 Runner = Callable[[str], str]
 _E = TypeVar("_E", Intensity, Sport)
@@ -189,7 +189,7 @@ def build_prompt(policy: Policy, state: TrainingState, today: date,
         "## Hard limits — the validator rejects the whole plan if any is breached",
         "Each limit is tagged with the validator's rule name; if your plan is "
         "rejected you will see these names in the feedback.",
-        _ramp_line(state, p),
+        *_volume_lines(state, p),
         f"- [rest_days] At least {p.min_rest_days_per_week} of the {PLAN_DAYS} days "
         f"must have no session at all.",
         f"- [consecutive_hard] At most {p.max_consecutive_hard_days} consecutive hard "
@@ -347,6 +347,18 @@ def _day_line(d: date, policy: Policy) -> str:
     if name in policy.athlete.quality_run_days:
         tags.append("preferred quality run day")
     return line + (f" — {'; '.join(tags)}" if tags else "") + "."
+
+
+def _volume_lines(state: TrainingState, p: Principles) -> list[str]:
+    """The weekly-volume limits that are switched on in the policy."""
+    lines = []
+    if p.max_weekly_ramp_pct is not None:
+        lines.append(_ramp_line(state, p))
+    cap = weekly_cap_s(p)
+    if cap is not None:
+        lines.append(f"- [weekly_cap] Total planned time across all sessions must not "
+                     f"exceed {int(cap // 60)} min ({p.max_weekly_hours:g} h).")
+    return lines
 
 
 def _ramp_line(state: TrainingState, p: Principles) -> str:

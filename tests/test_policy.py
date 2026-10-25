@@ -247,3 +247,38 @@ def test_the_example_policy_declares_all_seven_weekdays(tmp_path):
     assert sorted(policy.availability.days) == sorted(
         ["monday", "tuesday", "wednesday", "thursday", "friday",
          "saturday", "sunday"])
+
+
+def _copy_policy(tmp_path):
+    dst = tmp_path / "policy"
+    dst.mkdir()
+    for f in (ROOT / "policy").glob("*.yaml"):
+        (dst / f.name).write_text(f.read_text())
+    return dst
+
+
+def test_ramp_can_be_disabled_with_null(tmp_path):
+    dst = _copy_policy(tmp_path)
+    (dst / "principles.yaml").write_text(
+        (dst / "principles.yaml").read_text().replace(
+            "max_weekly_ramp_pct: 10", "max_weekly_ramp_pct: null"))
+    assert load_policy(tmp_path).principles.max_weekly_ramp_pct is None
+
+
+def test_weekly_hour_cap_is_optional_and_off_by_default():
+    assert load_policy(ROOT).principles.max_weekly_hours is None
+
+
+def test_weekly_hour_cap_is_read_from_principles(tmp_path):
+    dst = _copy_policy(tmp_path)
+    (dst / "principles.yaml").write_text(
+        (dst / "principles.yaml").read_text() + "max_weekly_hours: 8\n")
+    assert load_policy(tmp_path).principles.max_weekly_hours == 8
+
+
+def test_non_positive_weekly_hour_cap_is_rejected(tmp_path):
+    dst = _copy_policy(tmp_path)
+    (dst / "principles.yaml").write_text(
+        (dst / "principles.yaml").read_text() + "max_weekly_hours: 0\n")
+    with pytest.raises(PolicyError, match="max_weekly_hours"):
+        load_policy(tmp_path)
