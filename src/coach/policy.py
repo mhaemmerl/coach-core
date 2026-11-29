@@ -26,6 +26,7 @@ class Athlete(BaseModel):
     quality_run_days: list[str]
     run_target_type: str
     equipment_power_meter: bool
+    equipment_trainer_erg_only: bool = False
 
     @field_validator("run_target_type")
     @classmethod
@@ -44,6 +45,7 @@ class Athlete(BaseModel):
             quality_run_days=d["session_preferences"]["quality_run_days"],
             run_target_type=d["session_preferences"]["run_target_type"],
             equipment_power_meter=d["equipment"]["power_meter"],
+            equipment_trainer_erg_only=bool(d["equipment"].get("trainer_erg_only", False)),
         )
 
 
@@ -177,12 +179,14 @@ class Availability(BaseModel):
 class LongRunLimits(BaseModel):
     max_duration_min: int = Field(gt=0)
     max_share_of_weekly_run_time: float = Field(gt=0, le=1)
+    max_single_jump_pct: float | None = Field(default=None, ge=0, le=200)
 
 
 class Principles(BaseModel):
     # null disables the ramp rule; the weekly hour cap can bound the week instead
     max_weekly_ramp_pct: float | None = Field(ge=0, le=100)
     max_weekly_hours: float | None = Field(default=None, gt=0)
+    count_strength_in_weekly_cap: bool = True
     min_rest_days_per_week: int = Field(ge=0, le=7)
     max_consecutive_hard_days: int = Field(ge=1, le=7)
     long_run: LongRunLimits

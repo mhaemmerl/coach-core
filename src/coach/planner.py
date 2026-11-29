@@ -24,15 +24,16 @@ from datetime import date, timedelta
 from typing import Callable, Sequence, TypeVar
 
 from coach.models import (Block, Intensity, Session, Sport, Step, TrainingState,
-                          WeekPlan, Zones)
+                          WeekPlan, WellnessSummary, Zones)
 from coach.policy import Athlete, Policy, Principles, Race, WEEKDAYS
-from coach.validate import Violation, ramp_allowance_s, ramp_baseline_s, weekly_cap_s
+from coach.validate import (Violation, long_run_jump_cap_s, ramp_allowance_s,
+                            ramp_baseline_s, weekly_cap_s)
 
 Runner = Callable[[str], str]
 _E = TypeVar("_E", Intensity, Sport)
 PLAN_DAYS = 7          # the validator's rest-day and plan-span rules assume this
 
-_ALLOWED_SPORTS = (Sport.BIKE, Sport.RUN)
+_ALLOWED_SPORTS = (Sport.BIKE, Sport.RUN, Sport.STRENGTH)
 _ALLOWED_INTENSITIES = tuple(i for i in Intensity if i is not Intensity.REST)
 
 
@@ -45,7 +46,7 @@ Reply with a single JSON object and nothing else, in exactly this shape:
 
 {"sessions": [
   {"date": "YYYY-MM-DD",
-   "sport": "BIKE" | "RUN",
+   "sport": "BIKE" | "RUN" | "STRENGTH",
    "name": "short session name",
    "intensity": "RECOVERY" | "ENDURANCE" | "TEMPO" | "THRESHOLD" | "VO2MAX" | "LONG",
    "notes": "one line of coaching context for the athlete",
@@ -91,6 +92,8 @@ Rules for steps:
     pace is not set, use heart rate instead: a percentage of LTHR
     ("80-88% LTHR"), a percentage of max HR ("70-80% HR"), or an HR zone
     ("Z2 HR").
+  - STRENGTH: descriptive prescription (e.g. "3x6RM" or "RPE 8"); device
+    power/HR/pace target rules do not apply to STRENGTH sessions.
   - NEVER an absolute bpm range such as "142-152bpm" — intervals.icu does
     not recognise it, for BIKE or RUN.
   The Zones section above says which anchors (FTP, threshold pace, LTHR, max
@@ -141,7 +144,9 @@ def build_prompt(policy: Policy, state: TrainingState, today: date,
         f"Primary sport: {athlete.sport_priority_primary.value}. "
         f"Secondary: {athlete.sport_priority_secondary.value}.",
         f"Power meter: {'yes' if athlete.equipment_power_meter else 'no'}. "
-        f"Indoor bike acceptable: {'yes' if athlete.bike_indoor_ok else 'no'}.",
+        f"Indoor bike acceptable: {'yes' if athlete.bike_indoor_ok else 'no'}."
+        + (" Trainer ERG-only (no shifting): yes."
+           if athlete.equipment_trainer_erg_only else ""),
         f"Preferred long run day: {athlete.long_run_day}. "
         f"Preferred quality run days: {', '.join(athlete.quality_run_days)}.",
         "",
@@ -173,7 +178,10 @@ def build_prompt(policy: Policy, state: TrainingState, today: date,
         f"{', '.join(f'{m} min' for m in weeks_min) or 'none recorded'}.",
         f"Last 28 days: {state.bike_hours_28d:.1f} h cycling, "
         f"{state.run_km_28d:.1f} km running.",
-        f"Longest run in the last 28 days: {state.longest_run_km_28d:.1f} km.",
+        f"Longest run in the last 28 days: {state.longest_run_km_28d:.1f} km"
+        + (f" ({state.longest_run_s_28d // 60} min)."
+           if state.longest_run_s_28d > 0 else "."),
+        *_wellness_lines(state.wellness),
         "",
         "## Week to plan",
         f"Plan exactly these {PLAN_DAYS} dates, {_iso(today + timedelta(days=1))} "
@@ -197,6 +205,7 @@ def build_prompt(policy: Policy, state: TrainingState, today: date,
         f"hard if any session on it is TEMPO, THRESHOLD, VO2MAX or LONG.",
         f"- [long_run_duration] The longest RUN of the week is at most "
         f"{p.long_run.max_duration_min} minutes.",
+        *_long_run_jump_lines(state, p),
         f"- [long_run_share] When the week has two or more runs, the longest run is at "
         f"most {p.long_run.max_share_of_weekly_run_time:.0%} of total running time — "
         f"so a long run needs enough other running around it.",
@@ -222,8 +231,19 @@ def build_prompt(policy: Policy, state: TrainingState, today: date,
         f"- Put the long run on the preferred day ({athlete.long_run_day}) and quality "
         f"runs on the preferred days ({', '.join(athlete.quality_run_days)}) when the "
         f"budget allows.",
-        "- Respect the current form: strongly negative form means fatigue is ahead of "
-        "fitness, so start the week easier.",
+        "- Treat CTL/ATL/TSB as load bookkeeping, not a standalone recovery trigger. "
+        "Weigh 7-day wellness trends (HRV, resting HR, sleep) and subjective readiness "
+        "above single-day outliers or TSB, and watch for 'false fitness' (lower HR "
+        "paired with higher RPE during overreaching).",
+        "- Under time pressure or short sleep, preserve minimal-dose intensity rather "
+        "than dropping to zero; downgrade intensity if needed rather than skipping "
+        "outright.",
+        "- For rides of 150 min or longer, include an explicit carbohydrate fuelling "
+        "reminder in the session notes line.",
+        *(["- Because the indoor trainer is ERG-only (no shifting), prefer 30/15 short "
+           "intervals as the primary indoor VO2max format (noting manual +/-2-5% "
+           "ERG-bias adjustment) and avoid free all-out indoor time trials."]
+          if athlete.equipment_trainer_erg_only else []),
         "- Every hard session has a Warmup, a Main block and a Cooldown. Easy sessions "
         "can be a single Main block.",
         "",
@@ -356,9 +376,46 @@ def _volume_lines(state: TrainingState, p: Principles) -> list[str]:
         lines.append(_ramp_line(state, p))
     cap = weekly_cap_s(p)
     if cap is not None:
-        lines.append(f"- [weekly_cap] Total planned time across all sessions must not "
-                     f"exceed {int(cap // 60)} min ({p.max_weekly_hours:g} h).")
+        scope = ("" if p.count_strength_in_weekly_cap
+                 else " (excluding STRENGTH sessions)")
+        lines.append(f"- [weekly_cap] Total planned time across all sessions{scope} "
+                     f"must not exceed {int(cap // 60)} min ({p.max_weekly_hours:g} h).")
     return lines
+
+
+def _long_run_jump_lines(state: TrainingState, p: Principles) -> list[str]:
+    jump_cap = long_run_jump_cap_s(state, p)
+    if jump_cap is None:
+        return []
+    return [
+        f"- [long_run_jump] The longest RUN must not exceed {int(jump_cap // 60)} min "
+        f"({p.long_run.max_single_jump_pct:g}% above the 28-day longest run of "
+        f"{state.longest_run_s_28d // 60} min)."
+    ]
+
+
+def _wellness_lines(w: WellnessSummary | None) -> list[str]:
+    if w is None:
+        return []
+    parts = []
+    if w.hrv_7d is not None:
+        base = (f" vs 60d {w.hrv_baseline:.1f}±{w.hrv_baseline_sd:.1f}"
+                if w.hrv_baseline is not None and w.hrv_baseline_sd is not None
+                else f" vs 60d {w.hrv_baseline:.1f}" if w.hrv_baseline is not None else "")
+        parts.append(f"HRV 7d {w.hrv_7d:.1f}{base}")
+    if w.rhr_7d is not None:
+        base = f" vs 60d {w.rhr_baseline:.1f}" if w.rhr_baseline is not None else ""
+        parts.append(f"RHR 7d {w.rhr_7d:.1f}{base}")
+    if w.sleep_h_7d is not None:
+        base = f" vs 60d {w.sleep_h_baseline:.2f}h" if w.sleep_h_baseline is not None else ""
+        parts.append(f"sleep 7d {w.sleep_h_7d:.2f}h{base}")
+    if w.readiness_7d is not None:
+        parts.append(f"readiness 7d {w.readiness_7d:.1f}")
+    if w.fatigue_7d is not None:
+        parts.append(f"fatigue 7d {w.fatigue_7d:.1f}")
+    if not parts:
+        return []
+    return [f"Wellness (7-day trend, n={w.days_7d}d): {'; '.join(parts)}."]
 
 
 def _ramp_line(state: TrainingState, p: Principles) -> str:

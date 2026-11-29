@@ -16,7 +16,7 @@ from typing import Any, Iterable
 import httpx
 
 from coach.config import Settings
-from coach.models import Activity, PlannedEvent, Sport, Zones
+from coach.models import Activity, PlannedEvent, Sport, WellnessEntry, Zones
 
 # Pinned to the names actually observed in the recorded payload (see
 # docs/api-notes.md). The original guessed fallbacks `sport`, `training_load`,
@@ -203,6 +203,41 @@ class IcuDataSource:
             max_hr=max_hr,
             run_lthr=run.get("lthr") if run is not None else None,
         )
+
+    def get_wellness(self, oldest: date, newest: date) -> list[WellnessEntry]:
+        """Daily wellness records (HRV, resting HR, sleep, readiness, fatigue).
+
+        Fields were verified against the live intervals.icu ``/wellness``
+        endpoint: ``id`` (ISO date), ``restingHR``, ``hrv``, ``sleepSecs``,
+        ``readiness``, ``fatigue``. Unparseable entries are skipped rather than
+        aborting a weekly run.
+        """
+        raw = self._request(
+            "GET", self._athlete_path("/wellness"),
+            params={"oldest": oldest.isoformat(), "newest": newest.isoformat()},
+        ) or []
+        entries: list[WellnessEntry] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                day = _as_date(item.get("id"))
+            except IcuError:
+                continue
+            rhr = item.get("restingHR")
+            hrv = item.get("hrv")
+            sleep_s = item.get("sleepSecs")
+            readiness = item.get("readiness")
+            fatigue = item.get("fatigue")
+            entries.append(WellnessEntry(
+                day=day,
+                resting_hr=int(rhr) if isinstance(rhr, (int, float)) and rhr > 0 else None,
+                hrv=float(hrv) if isinstance(hrv, (int, float)) and hrv > 0 else None,
+                sleep_s=int(sleep_s) if isinstance(sleep_s, (int, float)) and sleep_s > 0 else None,
+                readiness=float(readiness) if isinstance(readiness, (int, float)) else None,
+                fatigue=int(fatigue) if isinstance(fatigue, (int, float)) else None,
+            ))
+        return entries
 
     # ---- writes ----------------------------------------------------
     def create_event(self, day: date, sport: Sport, name: str,

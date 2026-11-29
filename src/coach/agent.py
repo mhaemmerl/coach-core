@@ -61,7 +61,8 @@ from coach.models import WeekPlan
 from coach.planner import PlannerError, plan_week
 from coach.policy import PolicyError, PolicySource
 from coach.schedule import schedule_week
-from coach.state import HISTORY_DAYS, derive_state, last_complete_week_end
+from coach.state import (HISTORY_DAYS, WELLNESS_DAYS, derive_state,
+                         last_complete_week_end)
 from coach.validate import Violation, validate_plan
 from coach.writer import (BlastRadiusExceeded, Change, DuplicateSlot,
                           LedgerError, LedgerStore, apply_changes, plan_changes)
@@ -185,7 +186,10 @@ def run_weekly(*, policy_source: PolicySource, ledger_store: LedgerStore,
         zones = source.get_zones()
         existing = source.get_events(today, today + timedelta(days=window))
         skipped = _skipped(source)
-        state = derive_state(activities, zones, today)
+        get_wellness = getattr(source, "get_wellness", None)
+        wellness = (get_wellness(today - timedelta(days=WELLNESS_DAYS), today)
+                    if callable(get_wellness) else ())
+        state = derive_state(activities, zones, today, wellness=wellness)
 
         # How much of last week's planned training actually came back as
         # activities. Computed here, before the planning loop, so it is

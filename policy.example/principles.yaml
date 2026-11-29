@@ -7,6 +7,8 @@ max_consecutive_hard_days: 2
 long_run:
   max_duration_min: 180
   max_share_of_weekly_run_time: 0.60
+  # Optional: cap a single run at N% above the longest run in the last 28 days.
+  # max_single_jump_pct: 15
 write_window_days: 14
 max_changes_per_run: 16
 missed_session_policy: absorb   # absorb | reschedule

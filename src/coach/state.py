@@ -14,16 +14,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, timedelta
+from statistics import mean, stdev
 from typing import Sequence
 
-from coach.models import Activity, Sport, TrainingState, Zones
+from coach.models import (Activity, Sport, TrainingState, WellnessEntry,
+                          WellnessSummary, Zones)
 
 CTL_DAYS = 42
 ATL_DAYS = 7
 HISTORY_DAYS = 120
+WELLNESS_DAYS = 60
 
 
-def derive_state(activities: Sequence[Activity], zones: Zones, today: date) -> TrainingState:
+def derive_state(activities: Sequence[Activity], zones: Zones, today: date,
+                 wellness: Sequence[WellnessEntry] = ()) -> TrainingState:
     past = [a for a in activities if a.date <= today]
     ctl, atl = _fitness_fatigue(past, today)
     ctl_r, atl_r = round(ctl, 1), round(atl, 1)
@@ -43,6 +47,8 @@ def derive_state(activities: Sequence[Activity], zones: Zones, today: date) -> T
         run_km_28d=_km(past, today, Sport.RUN),
         longest_run_km_28d=_longest_km(past, today, Sport.RUN),
         recent_activities=tuple(sorted(past, key=lambda a: a.date, reverse=True)[:40]),
+        longest_run_s_28d=_longest_s(past, today, Sport.RUN),
+        wellness=_summarize_wellness(wellness, today),
     )
 
 
@@ -150,3 +156,49 @@ def _km(activities: Sequence[Activity], today: date, sport: Sport) -> float:
 def _longest_km(activities: Sequence[Activity], today: date, sport: Sport) -> float:
     distances = [(a.distance_m or 0) for a in _window(activities, today, sport)]
     return round(max(distances, default=0) / 1000, 2)
+
+
+def _longest_s(activities: Sequence[Activity], today: date, sport: Sport) -> int:
+    durations = [a.moving_time_s for a in _window(activities, today, sport)]
+    return max(durations, default=0)
+
+
+def _avg(values: list[float], digits: int = 1) -> float | None:
+    return round(mean(values), digits) if values else None
+
+
+def _summarize_wellness(entries: Sequence[WellnessEntry],
+                        today: date) -> WellnessSummary | None:
+    """Compute 7-day rolling averages against a 60-day baseline."""
+    base_cutoff = today - timedelta(days=WELLNESS_DAYS - 1)
+    recent_cutoff = today - timedelta(days=6)
+    base = [e for e in entries if base_cutoff <= e.day <= today]
+    if not base:
+        return None
+    recent = [e for e in base if e.day >= recent_cutoff]
+
+    hrv_recent = [e.hrv for e in recent if e.hrv is not None]
+    hrv_base = [e.hrv for e in base if e.hrv is not None]
+    rhr_recent = [float(e.resting_hr) for e in recent if e.resting_hr is not None]
+    rhr_base = [float(e.resting_hr) for e in base if e.resting_hr is not None]
+    sleep_recent = [e.sleep_s / 3600 for e in recent if e.sleep_s is not None]
+    sleep_base = [e.sleep_s / 3600 for e in base if e.sleep_s is not None]
+    readiness_recent = [e.readiness for e in recent if e.readiness is not None]
+    fatigue_recent = [float(e.fatigue) for e in recent if e.fatigue is not None]
+
+    if not any((hrv_recent, rhr_recent, sleep_recent, readiness_recent, fatigue_recent,
+                hrv_base, rhr_base, sleep_base)):
+        return None
+
+    return WellnessSummary(
+        days_7d=len(recent),
+        hrv_7d=_avg(hrv_recent, 1),
+        hrv_baseline=_avg(hrv_base, 1),
+        hrv_baseline_sd=round(stdev(hrv_base), 1) if len(hrv_base) >= 2 else None,
+        rhr_7d=_avg(rhr_recent, 1),
+        rhr_baseline=_avg(rhr_base, 1),
+        sleep_h_7d=_avg(sleep_recent, 2),
+        sleep_h_baseline=_avg(sleep_base, 2),
+        readiness_7d=_avg(readiness_recent, 1),
+        fatigue_7d=_avg(fatigue_recent, 1),
+    )

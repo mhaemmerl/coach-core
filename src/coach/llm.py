@@ -52,7 +52,10 @@ class ClaudeCliProvider:
     def __call__(self, prompt: str) -> str:
         proc = self._runner(self.argv(prompt), self._timeout_s)
         if proc.returncode != 0:
-            raise PlannerError(f"claude exited {proc.returncode}: {proc.stderr[:400]}")
+            parts = [p for p in ((proc.stderr or "").strip(),
+                                 (proc.stdout or "").strip()) if p]
+            detail = " | ".join(parts)[:400]
+            raise PlannerError(f"claude exited {proc.returncode}: {detail}")
         try:
             envelope = json.loads(proc.stdout)
             result = envelope["result"]

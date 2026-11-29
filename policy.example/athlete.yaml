@@ -13,3 +13,5 @@ session_preferences:
 equipment:
   power_meter: true
   hr_monitor: true
+  # Set true if your indoor trainer is ERG-only (no shifting).
+  trainer_erg_only: false

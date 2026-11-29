@@ -43,7 +43,7 @@ def validate_plan(plan: WeekPlan, state: TrainingState, principles: Principles,
     v += _weekly_cap(plan, principles)
     v += _rest_days(plan, principles)
     v += _consecutive_hard(plan, principles)
-    v += _long_run(plan, principles)
+    v += _long_run(plan, state, principles)
     v += _availability(plan, availability)
     return v
 
@@ -257,6 +257,8 @@ def _unusable_target(plan: WeekPlan) -> list[Violation]:
     """
     out = []
     for s in plan.sessions:
+        if s.sport is Sport.STRENGTH:
+            continue
         for b in s.blocks:
             for step in b.steps:
                 if target_family(step.target) is not None:
@@ -302,6 +304,8 @@ def _mixed_target_family(plan: WeekPlan) -> list[Violation]:
     """
     out = []
     for s in plan.sessions:
+        if s.sport is Sport.STRENGTH:
+            continue
         families: dict[str, str] = {}
         for b in s.blocks:
             for step in b.steps:
@@ -350,6 +354,8 @@ def _pace_target_without_threshold(plan: WeekPlan, state: TrainingState) -> list
         return []
     out = []
     for s in plan.sessions:
+        if s.sport is Sport.STRENGTH:
+            continue
         has_pace = any(target_family(step.target) == "pace"
                        for b in s.blocks for step in b.steps)
         if has_pace:
@@ -443,11 +449,17 @@ def weekly_cap_s(principles: Principles) -> float | None:
 
 def _weekly_cap(plan: WeekPlan, principles: Principles) -> list[Violation]:
     cap = weekly_cap_s(principles)
-    if cap is None or plan.total_duration_s <= cap:
+    if cap is None:
+        return []
+    total_s = (
+        plan.total_duration_s if principles.count_strength_in_weekly_cap
+        else sum(s.duration_s for s in plan.sessions if s.sport is not Sport.STRENGTH)
+    )
+    if total_s <= cap:
         return []
     return [Violation(
         "weekly_cap",
-        f"planned {plan.total_duration_s // 60}min exceeds the weekly cap of "
+        f"planned {total_s // 60}min exceeds the weekly cap of "
         f"{cap / 60:.0f}min ({principles.max_weekly_hours:g} h)")]
 
 
@@ -475,7 +487,15 @@ def _consecutive_hard(plan: WeekPlan, principles: Principles) -> list[Violation]
     return []
 
 
-def _long_run(plan: WeekPlan, principles: Principles) -> list[Violation]:
+def long_run_jump_cap_s(state: TrainingState, principles: Principles) -> float | None:
+    """Maximum single-run seconds allowed above the 28-day longest run, or None."""
+    pct = principles.long_run.max_single_jump_pct
+    if pct is None or state.longest_run_s_28d <= 0:
+        return None
+    return state.longest_run_s_28d * (1 + pct / 100)
+
+
+def _long_run(plan: WeekPlan, state: TrainingState, principles: Principles) -> list[Violation]:
     runs = [s for s in plan.sessions if s.sport is Sport.RUN]
     if not runs:
         return []
@@ -486,6 +506,13 @@ def _long_run(plan: WeekPlan, principles: Principles) -> list[Violation]:
         out.append(Violation("long_run_duration",
                              f"long run {longest.duration_s // 60}min exceeds cap "
                              f"{principles.long_run.max_duration_min}min"))
+    jump_cap = long_run_jump_cap_s(state, principles)
+    if jump_cap is not None and longest.duration_s > jump_cap:
+        out.append(Violation(
+            "long_run_jump",
+            f"long run {longest.duration_s // 60}min exceeds {jump_cap / 60:.0f}min "
+            f"({principles.long_run.max_single_jump_pct:g}% above the 28-day longest "
+            f"run of {state.longest_run_s_28d // 60}min)"))
     # Controller ruling (overrides the brief): the share-of-weekly-run-time
     # check only makes sense when there is more than one run to share among.
     # With a single run, share is trivially 1.0, which would reject every

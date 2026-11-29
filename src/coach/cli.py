@@ -14,7 +14,8 @@ from coach.coverage import describe as describe_coverage
 from coach.icu import IcuDataSource
 from coach.llm import provider_from_env
 from coach.policy import YamlPolicySource, load_policy
-from coach.state import HISTORY_DAYS, derive_state, last_complete_week_end
+from coach.state import (HISTORY_DAYS, WELLNESS_DAYS, derive_state,
+                         last_complete_week_end)
 from coach.writer import JsonLedgerStore
 
 
@@ -161,12 +162,28 @@ def main(argv: list[str] | None = None) -> int:
             today = date.today()
             s = derive_state(
                 client.get_activities(today - timedelta(days=HISTORY_DAYS), today),
-                client.get_zones(), today)
+                client.get_zones(), today,
+                wellness=client.get_wellness(today - timedelta(days=WELLNESS_DAYS), today))
             print(f"CTL {s.ctl}  ATL {s.atl}  form {s.form}")
             print(f"28d: {s.bike_hours_28d}h bike, {s.run_km_28d}km run, "
-                  f"longest run {s.longest_run_km_28d}km")
+                  f"longest run {s.longest_run_km_28d}km ({s.longest_run_s_28d // 60}min)")
             print(f"weekly hours (oldest first): "
                   f"{[round(x / 3600, 1) for x in s.weekly_duration_s]}")
+            if s.wellness is not None:
+                w = s.wellness
+                bits = []
+                if w.hrv_7d is not None:
+                    base = (f" (60d {w.hrv_baseline}±{w.hrv_baseline_sd})"
+                            if w.hrv_baseline is not None else "")
+                    bits.append(f"HRV 7d {w.hrv_7d}{base}")
+                if w.rhr_7d is not None:
+                    base = f" (60d {w.rhr_baseline})" if w.rhr_baseline is not None else ""
+                    bits.append(f"RHR 7d {w.rhr_7d}{base}")
+                if w.sleep_h_7d is not None:
+                    base = f" (60d {w.sleep_h_baseline}h)" if w.sleep_h_baseline is not None else ""
+                    bits.append(f"sleep 7d {w.sleep_h_7d}h{base}")
+                if bits:
+                    print("wellness: " + "  ".join(bits))
         except Exception as exc:
             return _fail(exc)
         return 0

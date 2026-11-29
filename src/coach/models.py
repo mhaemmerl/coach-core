@@ -14,6 +14,7 @@ from enum import Enum
 class Sport(Enum):
     BIKE = "BIKE"
     RUN = "RUN"
+    STRENGTH = "STRENGTH"
     OTHER = "OTHER"
 
     @classmethod
@@ -23,11 +24,18 @@ class Sport(Enum):
                 return cls.BIKE
             case "Run" | "VirtualRun" | "TrailRun":
                 return cls.RUN
+            case "WeightTraining" | "Workout":
+                return cls.STRENGTH
             case _:
                 return cls.OTHER
 
     def to_icu(self) -> str:
-        return {Sport.BIKE: "Ride", Sport.RUN: "Run", Sport.OTHER: "Other"}[self]
+        return {
+            Sport.BIKE: "Ride",
+            Sport.RUN: "Run",
+            Sport.STRENGTH: "WeightTraining",
+            Sport.OTHER: "Other",
+        }[self]
 
 
 class Intensity(Enum):
@@ -128,6 +136,32 @@ class Zones:
 
 
 @dataclass(frozen=True)
+class WellnessEntry:
+    """One day of wellness data from the training hub."""
+    day: date
+    resting_hr: int | None = None
+    hrv: float | None = None
+    sleep_s: int | None = None
+    readiness: float | None = None
+    fatigue: int | None = None
+
+
+@dataclass(frozen=True)
+class WellnessSummary:
+    """7-day rolling wellness trends against a 60-day baseline."""
+    days_7d: int
+    hrv_7d: float | None = None
+    hrv_baseline: float | None = None
+    hrv_baseline_sd: float | None = None
+    rhr_7d: float | None = None
+    rhr_baseline: float | None = None
+    sleep_h_7d: float | None = None
+    sleep_h_baseline: float | None = None
+    readiness_7d: float | None = None
+    fatigue_7d: float | None = None
+
+
+@dataclass(frozen=True)
 class TrainingState:
     today: date
     zones: Zones
@@ -139,3 +173,5 @@ class TrainingState:
     run_km_28d: float
     longest_run_km_28d: float
     recent_activities: tuple[Activity, ...]
+    longest_run_s_28d: int = 0
+    wellness: WellnessSummary | None = None
