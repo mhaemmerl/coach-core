@@ -37,15 +37,20 @@ refusal is logged.
 
     python3 -m venv .venv && . .venv/bin/activate
     pip install -e '.[dev]'
-    cp -r policy.example policy      # then edit policy/ to describe yourself
-    cp .env.example .env             # then fill in from https://intervals.icu/settings
+    coach init                       # interactive onboarding wizard
+
+Or follow [`docs/onboarding.md`](docs/onboarding.md) for a guided AI-agent
+onboarding interview (or manual `cp -r policy.example policy && cp .env.example .env`).
+See [`docs/training-science.md`](docs/training-science.md) for the peer-reviewed
+evidence base behind the planner's guardrails and coaching defaults.
 
 `coach` reads `.env` and `policy/` from its project root: `COACH_ROOT` if set,
 otherwise the current working directory.
 
 ## Commands
 
-    coach state             # current fitness, fatigue, form and recent volume
+    coach init              # interactive setup wizard for policy/ and .env
+    coach state             # current fitness, fatigue, form, 28d volume & 7-day wellness trends
     coach plan              # show what it would do, write nothing
     coach run               # plan and write the coming week
     coach run --dry-run     # same as `coach plan`

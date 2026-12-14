@@ -153,7 +153,19 @@ def main(argv: list[str] | None = None) -> int:
         "doctor", help="check what the intervals.icu API actually shows this system")
     doctor.add_argument("--days", type=int, default=14,
                         help="how far back to list activities (default: 14)")
+    init_p = sub.add_parser(
+        "init", help="interactive onboarding wizard to create policy/ and .env")
+    init_p.add_argument("--force", action="store_true",
+                        help="overwrite existing policy files")
     args = parser.parse_args(argv)
+
+    if args.command == "init":
+        from coach.init import run_init
+
+        try:
+            return run_init(resolve_root(), force=args.force)
+        except Exception as exc:
+            return _fail(exc)
 
     if args.command == "state":
         try:
