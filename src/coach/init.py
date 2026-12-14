@@ -234,7 +234,7 @@ def run_init(root: Path, *, force: bool = False,
 
     if write_env:
         env_path.write_text(
-            f"INTERVALS_ATHLETE_ID={athlete_id}\nINTERVALS_API_KEY={api_key}\n"
+            f"ICU_ATHLETE_ID={athlete_id}\nICU_API_KEY={api_key}\n"
         )
 
     # Verify the generated policy loads cleanly before declaring success.

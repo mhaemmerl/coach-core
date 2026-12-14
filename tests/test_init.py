@@ -71,8 +71,8 @@ def test_init_custom_answers_and_env(tmp_path: Path):
     assert policy.availability.for_weekday(0).max_minutes == 120
     assert policy.availability.for_weekday(5).max_minutes == 240
     env_text = (tmp_path / ".env").read_text()
-    assert "INTERVALS_ATHLETE_ID=i99999" in env_text
-    assert "INTERVALS_API_KEY=secret-key" in env_text
+    assert "ICU_ATHLETE_ID=i99999" in env_text
+    assert "ICU_API_KEY=secret-key" in env_text
 
 
 def test_init_refuses_overwrite_without_force(tmp_path: Path):

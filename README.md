@@ -25,13 +25,14 @@ refusal is logged.
   training history and will plan against nothing. Connect your device account
   directly under intervals.icu Settings.
 - Python 3.12 or newer.
-- An LLM provider. `claude-cli` is the only provider that currently ships:
-  `coach` shells out to Anthropic's `claude` CLI, which must be installed and
-  authenticated (run `claude` once and sign in) before `coach plan` or
-  `coach run` will work. `COACH_LLM` selects the provider and today accepts
-  only `claude-cli`; anything else is rejected at startup. An API-backed
-  provider is a small addition — implement the `LlmProvider` protocol in
-  `src/coach/llm.py` and register it in `provider_from_env`.
+- An LLM provider, selected via `COACH_LLM`:
+  - `claude-cli` (default): shells out to Anthropic's `claude` CLI (must be
+    installed and authenticated locally).
+  - `gemini`: calls the Gemini REST API directly via `httpx` (no extra SDK).
+    Set `COACH_LLM=gemini`, `GEMINI_API_KEY`, and optionally `COACH_LLM_MODEL`
+    (default `gemini-4-neon`). Ideal for unattended cloud scheduling — see
+    [`docs/cloud-cron.md`](docs/cloud-cron.md) for a ready-to-use GitHub
+    Actions workflow.
 
 ## Setup
 

@@ -8,9 +8,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from coach.config import Settings
+from coach.config import MissingCredentials, Settings
 from coach.icu import IcuDataSource
-from coach.llm import ClaudeCliProvider
+from coach.llm import (DEFAULT_GEMINI_MODEL, ClaudeCliProvider,
+                       GeminiApiProvider, provider_from_env)
 from coach.models import (Activity, Block, Intensity, Session, Sport, Step,
                           WeekPlan, WellnessEntry, Zones)
 from coach.planner import PlannerError, build_prompt, parse_plan
@@ -234,3 +235,56 @@ def test_trainer_erg_only_flag_and_prompt_guidance():
 
     prompt_normal = build_prompt(_policy(erg_only=False), state, TODAY)
     assert "Trainer ERG-only" not in prompt_normal
+
+
+def test_gemini_provider_request_and_thought_filtering():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/models/gemini-4-neon:generateContent"
+        assert "key=" not in str(request.url)
+        assert request.headers["x-goog-api-key"] == "test-key"
+        return httpx.Response(200, json={
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"text": "internal reasoning", "thought": True},
+                        {"text": '{"sessions": []}'},
+                    ]
+                }
+            }]
+        })
+
+    client = httpx.Client(
+        base_url="https://example.test/v1beta",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = GeminiApiProvider(api_key="test-key", model="gemini-4-neon", client=client)
+    assert provider("plan week") == '{"sessions": []}'
+
+
+def test_gemini_provider_errors_and_env_selection(monkeypatch: pytest.MonkeyPatch):
+    def fail_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text="quota exceeded")
+
+    client = httpx.Client(
+        base_url="https://example.test/v1beta",
+        transport=httpx.MockTransport(fail_handler),
+    )
+    provider = GeminiApiProvider(api_key="test-key", client=client)
+    with pytest.raises(PlannerError, match="gemini returned 429"):
+        provider("plan week")
+
+    monkeypatch.setenv("COACH_LLM", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("COACH_LLM_MODEL", raising=False)
+    with pytest.raises(MissingCredentials, match="GEMINI_API_KEY"):
+        provider_from_env()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "abc123")
+    selected = provider_from_env()
+    assert isinstance(selected, GeminiApiProvider)
+    assert selected._model == DEFAULT_GEMINI_MODEL
+
+    monkeypatch.setenv("COACH_LLM_MODEL", "gemini-4-carbon")
+    selected_custom = provider_from_env()
+    assert isinstance(selected_custom, GeminiApiProvider)
+    assert selected_custom._model == "gemini-4-carbon"
